@@ -47,6 +47,31 @@ class PositionService:
         return session.query(Position).order_by(Position.name).all()
 
     @staticmethod
+    def update(
+        session: Session,
+        position_id: int,
+        name: str | None = None,
+        is_admin: bool | None = None,
+    ) -> Position:
+        """Update a position's name and/or is_admin flag."""
+        pos = PositionService.get_by_id(session, position_id)
+        if name is not None:
+            name = name.strip()
+            if not name:
+                raise ValueError("Position name must not be empty.")
+            if name != pos.name:
+                existing = session.query(Position).filter(Position.name == name).first()
+                if existing:
+                    raise DuplicateError(f"Position '{name}' already exists.")
+                pos.name = name
+        if is_admin is not None:
+            if not isinstance(is_admin, bool):
+                raise ValueError("is_admin must be True or False.")
+            pos.is_admin = is_admin
+        session.flush()
+        return pos
+
+    @staticmethod
     def delete(session: Session, position_id: int) -> None:
         """Delete a position. Raises ReferenceError if active members use it."""
         pos = PositionService.get_by_id(session, position_id)

@@ -45,6 +45,22 @@ class GroupService:
         return session.query(Group).order_by(Group.name).all()
 
     @staticmethod
+    def rename(session: Session, group_id: int, new_name: str) -> Group:
+        """Rename a group. Raises DuplicateError if new_name already exists."""
+        new_name = new_name.strip()
+        if not new_name:
+            raise ValueError("Group name must not be empty.")
+        group = GroupService.get_by_id(session, group_id)
+        if new_name == group.name:
+            return group
+        existing = session.query(Group).filter(Group.name == new_name).first()
+        if existing:
+            raise DuplicateError(f"Group '{new_name}' already exists.")
+        group.name = new_name
+        session.flush()
+        return group
+
+    @staticmethod
     def delete(session: Session, group_id: int) -> None:
         """Delete a group. Raises ReferenceError if active members use it."""
         group = GroupService.get_by_id(session, group_id)

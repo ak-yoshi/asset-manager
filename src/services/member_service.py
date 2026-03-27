@@ -296,6 +296,20 @@ class MemberService:
             changes["supervisor_auth_id"] = (member.supervisor_auth_id, None)
             new_supervisor_auth_id = None
 
+        # Validate final post-update supervisor invariant.
+        if new_supervisor_auth_id is not _UNSET:
+            effective_supervisor = new_supervisor_auth_id
+        else:
+            effective_supervisor = member.supervisor_auth_id
+
+        if new_position.is_admin and effective_supervisor is not None:
+            raise SupervisorConstraintError("Admin positions must not have a supervisor.")
+        if not new_position.is_admin and effective_supervisor is None:
+            raise SupervisorConstraintError(
+                "Non-admin members must have a supervisor (supervisor_auth_id required). "
+                "Use --supervisor or --clear-supervisor to set it."
+            )
+
         if not changes:
             return member  # nothing to do
 

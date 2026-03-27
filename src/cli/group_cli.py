@@ -20,7 +20,7 @@ def create_group(ctx: click.Context, name: str) -> None:
     try:
         group = GroupService.create(session, name)
         click.echo(f"Created group: id={group.id}, name='{group.name}'")
-    except AssetManagerError as exc:
+    except (AssetManagerError, ValueError) as exc:
         click.echo(f"Error: {exc}", err=True)
         ctx.exit(1)
 
@@ -40,6 +40,21 @@ def list_groups(ctx: click.Context) -> None:
         click.echo(f"{g.id:<6} {g.name}")
 
 
+@group_cli.command("rename")
+@click.argument("group_id", type=int)
+@click.argument("new_name")
+@click.pass_context
+def rename_group(ctx: click.Context, group_id: int, new_name: str) -> None:
+    """Rename a group identified by GROUP_ID to NEW_NAME."""
+    session: Session = ctx.obj["session"]
+    try:
+        group = GroupService.rename(session, group_id, new_name)
+        click.echo(f"Renamed group {group_id} to '{group.name}'.")
+    except (AssetManagerError, ValueError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        ctx.exit(1)
+
+
 @group_cli.command("delete")
 @click.argument("group_id", type=int)
 @click.confirmation_option(prompt="Are you sure you want to delete this group?")
@@ -50,6 +65,6 @@ def delete_group(ctx: click.Context, group_id: int) -> None:
     try:
         GroupService.delete(session, group_id)
         click.echo(f"Deleted group id={group_id}.")
-    except AssetManagerError as exc:
+    except (AssetManagerError, ValueError) as exc:
         click.echo(f"Error: {exc}", err=True)
         ctx.exit(1)
