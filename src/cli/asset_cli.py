@@ -44,7 +44,7 @@ def create_table(ctx: click.Context, name: str, description: str | None, operato
 @click.option("--storage-location", default=None, help="Storage location.")
 @click.option(
     "--identification-number",
-    default=None,
+    required=True,
     help="Identification number (alphanumeric and special characters allowed).",
 )
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
@@ -55,7 +55,7 @@ def add_asset(
     asset_name: str,
     auth_id: str,
     storage_location: str | None,
-    identification_number: str | None,
+    identification_number: str,
     operator: str,
 ) -> None:
     """Add a new asset record to an asset table."""
@@ -116,24 +116,6 @@ def update_asset(
     try:
         AssetService.update(session, engine, table_name=table, asset_id=asset_id, operator=operator, **fields)
         click.echo(f"Updated asset id={asset_id} in table '{table}'.")
-    except (AssetManagerError, ValueError) as exc:
-        click.echo(f"Error: {exc}", err=True)
-        ctx.exit(1)
-
-
-@asset_cli.command("upgrade-table")
-@click.option("--name", required=True, help="Asset table name to upgrade.")
-@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
-@click.pass_context
-def upgrade_table(ctx: click.Context, name: str, operator: str) -> None:
-    """Add the identification_number column to an existing asset table (schema v1 -> v2)."""
-    session: Session = ctx.obj["session"]
-    engine: Engine = ctx.obj["engine"]
-    try:
-        record = AssetMetadataService.upgrade_table_schema(session, engine, name, operator=operator)
-        click.echo(
-            f"Asset table '{record.table_name}' upgraded to schema_version={record.schema_version}."
-        )
     except (AssetManagerError, ValueError) as exc:
         click.echo(f"Error: {exc}", err=True)
         ctx.exit(1)
