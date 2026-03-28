@@ -2273,3 +2273,586 @@ Ensure `.gitignore` also excludes SQLite WAL and shared-memory journal files:
 *.db-wal
 *.db-shm
 ```
+
+---
+
+---
+
+# Implementation Plan — Asset Management Extension (v2)
+
+> Branch: `feature/asset-management`
+> Working directory: `/home/yoshi/work/asset-manager`
+> Date: 2026-03-28
+> Stack: Python 3.12 · SQLAlchemy 2.x · Alembic · Click · SQLite3
+
+---
+
+## Reading Guide
+
+Each task lists:
+- **Files** — files to create or modify
+- **Implement** — exact class/function names and key behaviours
+- **Depends on** — task numbers that must be complete first (T01–T22 = v1 tasks above; T23+ = v2 tasks)
+- **Verify** — concrete commands or checks that prove the task is done
+
+Parallelisable groups are called out in the dependency graph at the end.
+
+---
+
+## T23 — Model: `asset_table_metadata`
+
+**Files:** `src/models/asset_table_metadata.py` (create)
+
+**Implement:**
+
+Create a new SQLAlchemy 2.x ORM model `AssetTableMetadata` in `src/models/asset_table_metadata.py`.
+
+Class definition:
+```
+class AssetTableMetadata(Base):
+    __tablename__ = "asset_table_metadata"
+```
+
+Columns (use `Mapped` / `mapped_column` exactly as in `src/models/member_history.py`):
+- `id`: `Mapped[int]`, `mapped_column(primary_key=True, autoincrement=True)`
+- `table_name`: `Mapped[str]`, `mapped_column(String(256), unique=True, nullable=False)`
+- `description`: `Mapped[str | None]`, `mapped_column(String(1024), nullable=True)`
+- `schema_version`: `Mapped[int]`, `mapped_column(Integer, nullable=False, default=1)`
+- `created_at`: `Mapped[datetime]`, `mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)`
+
+Imports required: `from __future__ import annotations`, `datetime`, `Integer`, `String`, `DateTime` from `sqlalchemy`, `Mapped`/`mapped_column` from `sqlalchemy.orm`, `Base` and `_utcnow` from `src.models.base`.
+
+No `TimestampMixin` — this model has only `created_at`, not `updated_at`.
+
+Add a `__repr__` returning `<AssetTableMetadata id=... table_name=...>`.
+
+**Depends on:** T06 (Base exists), T10 (models package exists)
+
+**Verify:**
+```bash
+uv run python -c "from src.models.asset_table_metadata import AssetTableMetadata; print(AssetTableMetadata.__tablename__)"
+# Expected: asset_table_metadata
+```
+
+---
+
+## T24 — Model: `asset_history`
+
+**Files:** `src/models/asset_history.py` (create)
+
+**Implement:**
+
+Create a new SQLAlchemy 2.x ORM model `AssetHistory` in `src/models/asset_history.py`.
+
+Class definition:
+```
+class AssetHistory(Base):
+    __tablename__ = "asset_history"
+```
+
+Columns:
+- `id`: `Mapped[int]`, `mapped_column(primary_key=True, autoincrement=True)`
+- `table_name`: `Mapped[str]`, `mapped_column(String(256), nullable=False)`
+- `asset_id`: `Mapped[int]`, `mapped_column(Integer, nullable=False)`
+- `field_name`: `Mapped[str]`, `mapped_column(String(128), nullable=False)`
+- `old_value`: `Mapped[str | None]`, `mapped_column(String(1024), nullable=True)`
+- `new_value`: `Mapped[str | None]`, `mapped_column(String(1024), nullable=True)`
+- `operated_at`: `Mapped[datetime]`, `mapped_column(DateTime(timezone=True), nullable=False, default=_utcnow)`
+- `operator`: `Mapped[str]`, `mapped_column(String(128), nullable=False)`
+
+`__table_args__`:
+```python
+__table_args__ = (
+    Index("ix_asset_history_table_asset", "table_name", "asset_id"),
+)
+```
+
+Imports required: `from __future__ import annotations`, `datetime`, `Index`, `Integer`, `String`, `DateTime` from `sqlalchemy`, `Mapped`/`mapped_column` from `sqlalchemy.orm`, `Base` and `_utcnow` from `src.models.base`.
+
+No FK to asset tables (no static FK possible against runtime-created tables; integrity is service-layer responsibility per Constraint 13 in architecture.md).
+
+Add a `__repr__` returning `<AssetHistory id=... table_name=... asset_id=... field=...>`.
+
+**Depends on:** T06 (Base exists), T10 (models package exists)
+
+**Verify:**
+```bash
+uv run python -c "from src.models.asset_history import AssetHistory; print(AssetHistory.__tablename__)"
+# Expected: asset_history
+uv run python -c "from src.models.asset_history import AssetHistory; idx = AssetHistory.__table_args__[0]; print(idx.name)"
+# Expected: ix_asset_history_table_asset
+```
+
+---
+
+## T25 — Update `src/models/__init__.py`
+
+**Files:** `src/models/__init__.py` (modify)
+
+**Implement:**
+
+Add two new imports alongside the existing ones:
+```python
+from src.models.asset_table_metadata import AssetTableMetadata
+from src.models.asset_history import AssetHistory
+```
+
+Add `"AssetTableMetadata"` and `"AssetHistory"` to the `__all__` list.
+
+The final `__all__` must be:
+```python
+__all__ = [
+    "Base", "TimestampMixin",
+    "Group", "Member", "MemberHistory", "Position",
+    "AssetTableMetadata", "AssetHistory",
+]
+```
+
+This registration is what makes Alembic `autogenerate` discover the new tables.
+
+**Depends on:** T23, T24
+
+**Verify:**
+```bash
+uv run python -c "from src.models import AssetTableMetadata, AssetHistory; print('OK')"
+# Expected: OK
+```
+
+---
+
+## T26 — Alembic Migration: `add_asset_tables`
+
+**Files:** `alembic/versions/<new_rev>_add_asset_tables.py` (create via alembic command)
+
+**Implement:**
+
+1. Ensure the virtual environment is active and all models are importable (T25 must be done).
+
+2. Generate the migration:
+   ```bash
+   uv run alembic revision --autogenerate -m "add_asset_tables"
+   ```
+   This produces a new file at `alembic/versions/<rev>_add_asset_tables.py`.
+
+3. Open the generated file and verify the `upgrade()` function creates both tables with the exact schema. Confirm:
+   - `asset_table_metadata`: columns `id`, `table_name` (unique), `description`, `schema_version`, `created_at`; PK on `id`; `UniqueConstraint("table_name")`
+   - `asset_history`: columns `id`, `table_name`, `asset_id`, `field_name`, `old_value`, `new_value`, `operated_at`, `operator`; PK on `id`; `Index("ix_asset_history_table_asset", "table_name", "asset_id")`
+
+4. Confirm the `down_revision` in the generated file is `'428b495b88ea'` (the initial schema revision). Adjust manually if autogenerate set it differently.
+
+5. Confirm the `downgrade()` function drops both tables (autogenerate should produce `op.drop_table` calls in reverse order).
+
+6. Apply the migration:
+   ```bash
+   uv run alembic upgrade head
+   ```
+
+**Depends on:** T25 (models must be registered for autogenerate), T11 (alembic env.py must point to the correct `Base.metadata`)
+
+**Verify:**
+```bash
+uv run alembic current
+# Must show the new revision as "head"
+
+uv run python -c "
+from sqlalchemy import create_engine, inspect
+e = create_engine('sqlite:///data/app.db')
+tables = inspect(e).get_table_names()
+assert 'asset_table_metadata' in tables, tables
+assert 'asset_history' in tables, tables
+print('migration OK')
+"
+# Expected: migration OK
+```
+
+---
+
+## T27 — Service: `AssetMetadataService`
+
+**Files:** `src/services/asset_metadata_service.py` (create)
+
+**Implement:**
+
+Create `AssetMetadataService` with the following structure. All methods are `@staticmethod`. Follow the exact import and exception style used in `src/services/member_service.py`.
+
+**Module-level constant:**
+```python
+import re
+VALID_TABLE_NAME = re.compile(r'^[a-z][a-z0-9_]{0,54}$')
+```
+
+**`_validate_table_name(table_name: str) -> None`** (private static):
+- If `VALID_TABLE_NAME.match(table_name)` is falsy, raise `ValidationError(f"Invalid table name: '{table_name}'. Must match ^[a-z][a-z0-9_]{{0,54}}$.")`.
+
+**`_build_asset_table(table_name: str, metadata: MetaData) -> Table`** (private static):
+- Constructs and returns a SQLAlchemy Core `Table` object (not an ORM class).
+- Uses `sqlalchemy.Table`, `sqlalchemy.Column`, and the following column types:
+  - `id`: `Column("id", Integer, primary_key=True, autoincrement=True)`
+  - `asset_name`: `Column("asset_name", String(256), nullable=False)`
+  - `auth_id`: `Column("auth_id", String(128), ForeignKey("members.auth_id", ondelete="RESTRICT"), nullable=False)`
+  - `storage_location`: `Column("storage_location", String(512), nullable=True)`
+  - `created_at`: `Column("created_at", DateTime(timezone=True), nullable=False, default=datetime.now(timezone.utc))`
+  - `updated_at`: `Column("updated_at", DateTime(timezone=True), nullable=False, default=datetime.now(timezone.utc))`
+  - `deleted_at`: `Column("deleted_at", DateTime(timezone=True), nullable=True)`
+- Returns the constructed `Table` object. Do NOT call `.create()` here.
+
+**`create_asset_table(session, engine, table_name, description=None, operator="system") -> AssetTableMetadata`**:
+1. Call `_validate_table_name(table_name)`.
+2. Query `AssetTableMetadata` for `table_name`; raise `DuplicateError` if found.
+3. Use `inspect(engine).has_table(table_name)`; raise `DuplicateError("Table '...' already exists in the database as an orphan.")` if True.
+4. Call `_build_asset_table(table_name, MetaData())` to get the `Table` object.
+5. Call `table.create(engine)`.
+6. Construct `AssetTableMetadata(table_name=table_name, description=description)` and call `session.add(record)`.
+7. Call `session.flush()`.
+8. Return the metadata record.
+
+**`list_tables(session) -> list[AssetTableMetadata]`**:
+- Return `session.query(AssetTableMetadata).order_by(AssetTableMetadata.table_name).all()`.
+
+**`get_table_metadata(session, table_name) -> AssetTableMetadata`**:
+- Query for `table_name`; raise `NotFoundError(f"Asset table '{table_name}' is not registered.")` if not found. Return the record.
+
+**`reflect_asset_table(engine, table_name) -> Table`**:
+- Create a fresh `MetaData()`.
+- Call `metadata.reflect(bind=engine, only=[table_name])`.
+- If `table_name` not in `metadata.tables`, raise `NotFoundError(f"Table '{table_name}' does not exist in the database.")`.
+- Return `metadata.tables[table_name]`.
+
+**`get_all_active_assets_for_member(session, engine, auth_id) -> dict[str, list]`**:
+1. Call `list_tables(session)` to get all registered metadata rows.
+2. For each row, call `reflect_asset_table(engine, row.table_name)`.
+3. Execute `select(table).where(table.c.auth_id == auth_id, table.c.deleted_at.is_(None))` via `session.execute(...)`.
+4. Collect results as list of mappings (`result.mappings().all()`).
+5. Return `{row.table_name: rows_for_table, ...}`. If a table has no active rows, include it with an empty list.
+
+Imports at the top of the file: `from __future__ import annotations`, `datetime`, `timezone`, `re`, `Session` from `sqlalchemy.orm`, `Engine`, `MetaData`, `Table`, `Column`, `Integer`, `String`, `DateTime`, `ForeignKey`, `select`, `inspect` from `sqlalchemy`, and all relevant domain exceptions from `src.services.exceptions`, and `AssetTableMetadata` from `src.models`.
+
+**Depends on:** T25
+
+**Verify:**
+```bash
+uv run python -c "from src.services.asset_metadata_service import AssetMetadataService, VALID_TABLE_NAME; print(bool(VALID_TABLE_NAME.match('my_assets'))); print(not VALID_TABLE_NAME.match('My_Assets'))"
+# Expected:
+# True
+# True
+```
+
+---
+
+## T28 — Service: `AssetService`
+
+**Files:** `src/services/asset_service.py` (create)
+
+**Implement:**
+
+Create `AssetService` with the following `@staticmethod` methods. Follow the same import and exception style as `src/services/member_service.py`.
+
+**`add(session, engine, table_name, asset_name, auth_id, storage_location=None, operator="system", **extra_fields) -> int`**:
+1. Call `AssetMetadataService.get_table_metadata(session, table_name)` — raises `NotFoundError` if unregistered.
+2. Query `Member` for `auth_id` with `deleted_at IS NULL`; raise `NotFoundError("Member '...' not found or is deleted.")` if absent.
+3. Call `AssetMetadataService.reflect_asset_table(engine, table_name)` to get the `Table` object.
+4. Build an `insert(table).values(asset_name=asset_name, auth_id=auth_id, storage_location=storage_location, created_at=_utcnow(), updated_at=_utcnow())` statement. Execute via `session.execute(stmt)`.
+5. Retrieve the inserted PK via `result.inserted_primary_key[0]`.
+6. For each field in `{"asset_name": asset_name, "auth_id": auth_id, "storage_location": storage_location}`, insert one `AssetHistory` row (old_value=None, new_value=str(value), operator=operator). Skip fields where value is `None`. Use `session.add(AssetHistory(...))`.
+7. Call `session.flush()`.
+8. Return the integer asset id.
+
+**`update(session, engine, table_name, asset_id, operator="system", **fields) -> None`**:
+1. Call `AssetMetadataService.get_table_metadata(session, table_name)`.
+2. Call `reflect_asset_table(engine, table_name)`. Select the row with `id == asset_id AND deleted_at IS NULL`; raise `NotFoundError` if absent.
+3. If `auth_id` is in `fields`, verify new member exists and is active (same check as `add`).
+4. Build a `dict` of only changed values by comparing `fields` against current row mapping.
+5. If `changes` dict is non-empty, execute `update(table).where(table.c.id == asset_id).values(**changes, updated_at=_utcnow())`.
+6. For each changed field, add one `AssetHistory` row with `old_value=str(old)`, `new_value=str(new)`, `operator=operator`.
+7. Call `session.flush()`.
+
+**`soft_delete(session, engine, table_name, asset_id, operator="system") -> None`**:
+1. Call `AssetMetadataService.get_table_metadata(session, table_name)`.
+2. Call `reflect_asset_table(engine, table_name)`. Select row with `id == asset_id AND deleted_at IS NULL`; raise `NotFoundError` if absent.
+3. Execute `update(table).where(table.c.id == asset_id).values(deleted_at=_utcnow(), updated_at=_utcnow())`.
+4. Add one `AssetHistory` row: `field_name="deleted_at"`, `old_value=None`, `new_value=str(_utcnow())`, `operator=operator`.
+5. Call `session.flush()`.
+
+**`list_assets(session, engine, table_name, include_deleted=False) -> list`**:
+1. Call `AssetMetadataService.get_table_metadata(session, table_name)`.
+2. Call `reflect_asset_table(engine, table_name)`.
+3. Build `stmt = select(table)`. If not `include_deleted`, add `.where(table.c.deleted_at.is_(None))`.
+4. Return `session.execute(stmt).mappings().all()`.
+
+**`get_asset_history(session, table_name, asset_id) -> list[AssetHistory]`**:
+- Return `session.query(AssetHistory).filter(AssetHistory.table_name == table_name, AssetHistory.asset_id == asset_id).order_by(AssetHistory.operated_at.desc()).all()`.
+
+Imports: `from __future__ import annotations`, `_utcnow` from `src.models.base`, `Member` from `src.models`, `AssetHistory` from `src.models`, `AssetMetadataService` from `src.services.asset_metadata_service`, `select`, `insert`, `update` from `sqlalchemy`, `Session` from `sqlalchemy.orm`, `Engine` from `sqlalchemy`, all exceptions from `src.services.exceptions`.
+
+**Depends on:** T27 (AssetMetadataService), T25 (AssetHistory model)
+
+**Verify:**
+```bash
+uv run python -c "from src.services.asset_service import AssetService; print('AssetService imported OK')"
+# Expected: AssetService imported OK
+```
+
+---
+
+## T29 — Extend `MemberService.soft_delete` with Asset Guard
+
+**Files:** `src/services/member_service.py` (modify)
+
+**Implement:**
+
+Change the signature of `soft_delete` from:
+```python
+def soft_delete(session: Session, auth_id: str, operator: str = "system") -> None:
+```
+to:
+```python
+def soft_delete(session: Session, auth_id: str, operator: str = "system", engine=None) -> None:
+```
+
+Insert the following block immediately AFTER fetching `member = MemberService._get_active(session, auth_id)` and BEFORE setting `member.deleted_at`:
+```python
+if engine is not None:
+    from src.services.asset_metadata_service import AssetMetadataService
+    active = AssetMetadataService.get_all_active_assets_for_member(session, engine, auth_id)
+    if any(rows for rows in active.values()):
+        raise ReferenceError(
+            f"Deletion denied: member '{auth_id}' still has active assets assigned."
+        )
+```
+
+Import `ReferenceError` is already available in `src.services.exceptions`; confirm it is present in the existing import block at the top of the file. If not, add it.
+
+No other changes to the file.
+
+**Depends on:** T27 (AssetMetadataService must exist for the lazy import to resolve at runtime)
+
+**Verify:**
+```bash
+uv run python -c "
+import inspect
+from src.services.member_service import MemberService
+sig = inspect.signature(MemberService.soft_delete)
+assert 'engine' in sig.parameters, sig
+print('soft_delete signature OK')
+"
+# Expected: soft_delete signature OK
+```
+
+---
+
+## T30 — CLI: `asset_cli`
+
+**Files:** `src/cli/asset_cli.py` (create)
+
+**Implement:**
+
+Create a Click command group and six subcommands. Follow the identical structure of `src/cli/member_cli.py`: catch `AssetManagerError` in every command, print to `stderr`, and call `ctx.exit(1)`.
+
+Session and engine are retrieved from `ctx.obj["session"]` and `ctx.obj["engine"]` respectively (already set by `main.py`).
+
+**Group:**
+```python
+@click.group("asset")
+def asset_cli() -> None:
+    """Manage asset tables and asset records."""
+```
+
+**`create-table` subcommand:**
+- Options: `--name` (required, str), `--description` (default None), `--operator` (default "system")
+- Calls `AssetMetadataService.create_asset_table(session, engine, name, description, operator)`
+- On success: `click.echo(f"Created asset table '{name}'.")`
+
+**`list-tables` subcommand:**
+- No options.
+- Calls `AssetMetadataService.list_tables(session)`
+- Prints each row as: `{row.id:<6} {row.table_name:<40} v{row.schema_version}  {row.description or ''}`
+- If list is empty: `click.echo("No asset tables registered.")`
+
+**`add` subcommand:**
+- Options: `--table` (required), `--asset-name` (required), `--auth-id` (required), `--storage-location` (default None), `--operator` (default "system")
+- Calls `AssetService.add(session, engine, table, asset_name, auth_id, storage_location, operator)`
+- On success: `click.echo(f"Added asset id={asset_id} to table '{table}'.")`
+
+**`update` subcommand:**
+- Options: `--table` (required), `--asset-id` (required, type=int), `--asset-name` (default None), `--storage-location` (default None), `--operator` (default "system")
+- Build `fields = {}`, populate only options that are not None.
+- Calls `AssetService.update(session, engine, table, asset_id, operator, **fields)`
+- On success: `click.echo(f"Updated asset id={asset_id} in table '{table}'.")`
+
+**`delete` subcommand:**
+- Options: `--table` (required), `--asset-id` (required, type=int), `--operator` (default "system")
+- Calls `AssetService.soft_delete(session, engine, table, asset_id, operator)`
+- On success: `click.echo(f"Deleted asset id={asset_id} from table '{table}'.")`
+
+**`list` subcommand:**
+- Options: `--table` (required), `--include-deleted` (is_flag=True, default=False)
+- Calls `AssetService.list_assets(session, engine, table, include_deleted)`
+- Prints each row mapping on one line; if empty: `click.echo("No assets found.")`
+
+**`history` subcommand:**
+- Options: `--table` (required), `--asset-id` (required, type=int)
+- Calls `AssetService.get_asset_history(session, table, asset_id)`
+- Prints tabular output: `operated_at`, `field_name`, `old_value`, `new_value`, `operator`
+- If empty: `click.echo("No history found.")`
+
+Imports: `click`, `Session` from `sqlalchemy.orm`, `AssetManagerError` from `src.services.exceptions`, `AssetMetadataService` from `src.services.asset_metadata_service`, `AssetService` from `src.services.asset_service`.
+
+**Depends on:** T28 (AssetService), T27 (AssetMetadataService)
+
+**Verify:**
+```bash
+uv run python -m main asset --help
+# Expected: Shows asset subcommands including create-table, add, update, delete, list, history
+# (This will fail until T32 is done; run the import check first:)
+uv run python -c "from src.cli.asset_cli import asset_cli; print([c for c in asset_cli.commands])"
+# Expected: list of 7 command names
+```
+
+---
+
+## T31 — Modify `member_cli.py` delete command
+
+**Files:** `src/cli/member_cli.py` (modify)
+
+**Implement:**
+
+In the `delete_member` command function body, change the call from:
+```python
+MemberService.soft_delete(session, auth_id, operator=operator)
+```
+to:
+```python
+MemberService.soft_delete(session, auth_id, operator=operator, engine=ctx.obj["engine"])
+```
+
+No other changes to the file. The `engine` key is already guaranteed to be in `ctx.obj` by `main.py` (confirmed in the codebase).
+
+**Depends on:** T29 (soft_delete must accept the `engine` parameter)
+
+**Verify:**
+```bash
+uv run python -c "
+import ast, pathlib
+src = pathlib.Path('src/cli/member_cli.py').read_text()
+assert 'engine=ctx.obj[\"engine\"]' in src or \"engine=ctx.obj['engine']\" in src
+print('member_cli patch OK')
+"
+# Expected: member_cli patch OK
+```
+
+---
+
+## T32 — Register `asset_cli` in `main.py`
+
+**Files:** `main.py` (modify)
+
+**Implement:**
+
+1. Add the import alongside the existing CLI imports:
+   ```python
+   from src.cli.asset_cli import asset_cli
+   ```
+
+2. Register the command group at the bottom of the file alongside the existing `cli.add_command` calls:
+   ```python
+   cli.add_command(asset_cli)
+   ```
+
+No other changes to `main.py`.
+
+**Depends on:** T30 (asset_cli must exist)
+
+**Verify:**
+```bash
+uv run python -m main --help
+# Expected output includes "asset" in the list of available commands
+
+uv run python -m main asset --help
+# Expected: Shows create-table, list-tables, add, update, delete, list, history subcommands
+```
+
+---
+
+## End-to-End Smoke Test (run after T32)
+
+**No files to create.** Execute the following sequence against `data/app.db` (apply migration first if not already done).
+
+Precondition: at least one active member exists (create one via `member create` if needed).
+
+```bash
+# Step 1 — create a new asset table
+uv run python -m main asset create-table --name equipment --description "IT equipment" --operator admin
+# Expected: Created asset table 'equipment'.
+
+# Step 2 — list tables
+uv run python -m main asset list-tables
+# Expected: row for 'equipment' appears
+
+# Step 3 — add an asset
+uv run python -m main asset add --table equipment --asset-name "Laptop A" --auth-id <existing_auth_id> --operator admin
+# Expected: Added asset id=1 to table 'equipment'.
+
+# Step 4 — list assets
+uv run python -m main asset list --table equipment
+# Expected: one row showing "Laptop A"
+
+# Step 5 — update asset
+uv run python -m main asset update --table equipment --asset-id 1 --asset-name "Laptop B" --operator admin
+# Expected: Updated asset id=1 in table 'equipment'.
+
+# Step 6 — check history
+uv run python -m main asset history --table equipment --asset-id 1
+# Expected: history entries for asset_name change and initial creation fields
+
+# Step 7 — attempt to soft-delete the member while asset is active (must fail)
+uv run python -m main member delete <existing_auth_id> --operator admin
+# Expected: Error printed to stderr about active assets; exit code 1
+
+# Step 8 — soft-delete the asset first
+uv run python -m main asset delete --table equipment --asset-id 1 --operator admin
+# Expected: Deleted asset id=1 from table 'equipment'.
+
+# Step 9 — now soft-delete the member (must succeed)
+uv run python -m main member delete <existing_auth_id> --operator admin
+# Expected: Member '...' has been soft-deleted.
+```
+
+All steps must complete without Python tracebacks. Steps 3–9 validate the full asset lifecycle and the member-deletion guard.
+
+---
+
+## Task Dependency Graph (v2)
+
+```
+T23 ─┐
+     ├─ T25 ─┬─ T26 (migration)
+T24 ─┘       │
+             ├─ T27 (AssetMetadataService) ─┬─ T28 (AssetService) ─── T30 (asset_cli) ─── T32 (main.py)
+             │                              │
+             │                              └─ T29 (member_service patch) ─── T31 (member_cli patch)
+             └─ (T23 & T24 models already in scope for T27 via T25)
+```
+
+### Parallelisable task groups
+
+| Group | Tasks | Gate (all must finish first) |
+|-------|-------|------------------------------|
+| A | T23, T24 | v1 complete (T06, T10) |
+| B | T26, T27 | T25 |
+| C | T28, T29 | T27 |
+| D | T30, T31 | T28 (for T30), T29 (for T31) |
+
+T32 requires T30 and can be executed immediately after.
+
+---
+
+## Risk Register (v2)
+
+| # | Risk | Mitigation |
+|---|------|-----------|
+| R8 | `MetaData().reflect()` caches table definitions; reflecting the same table name twice in one session may return stale data | Always create a fresh `MetaData()` instance inside `reflect_asset_table`; never reuse across calls |
+| R9 | `table.create(engine)` in `create_asset_table` executes DDL outside the current ORM session transaction | This is intentional and safe for SQLite (DDL auto-commits); document that `create_asset_table` must be called before `session.flush()` inserts the metadata row |
+| R10 | `inspect(engine).has_table()` may return stale results if called inside a transaction that already created the table | Call `has_table` before any DDL; if the orphan check race condition is a concern, rely on the prior `DuplicateError` from the metadata query as the primary guard |
+| R11 | `result.inserted_primary_key[0]` requires the dialect to support `lastrowid`; SQLite supports it | Confirmed safe for SQLite + SQLAlchemy 2.x; no action needed |
+| R12 | `ReferenceError` name shadows Python built-in `ReferenceError` | The domain `ReferenceError` in `src.services.exceptions` already exists and overrides the built-in within the package; import explicitly from `src.services.exceptions` in all service files |
+| R13 | Dynamic tables not tracked by Alembic: if DB is recreated, `asset_table_metadata` rows may reference tables that were not recreated | Document in README: after DB recreation, `create-table` must be re-run for each registered table, or a future migration script must re-create them |

@@ -1,8 +1,6 @@
 """Business logic for member management."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -11,6 +9,7 @@ from src.models.position import Position
 from src.services.exceptions import (
     DuplicateError,
     NotFoundError,
+    ReferenceError,
     SupervisorConstraintError,
     ValidationError,
 )
@@ -257,8 +256,6 @@ class MemberService:
             GroupService.get_by_id(session, group_id)
             changes["group_id"] = (str(member.group_id), str(group_id))
 
-        # Resolve the effective position (may be changing or staying)
-        effective_position_id = group_id if group_id is not None else member.position_id
         new_position: Position | None = None
         if position_id is not None and position_id != member.position_id:
             new_position = PositionService.get_by_id(session, position_id)
@@ -328,9 +325,35 @@ class MemberService:
         return member
 
     @staticmethod
-    def soft_delete(session: Session, auth_id: str, operator: str = "system") -> None:
-        """Soft-delete a member by setting deleted_at."""
+    def soft_delete(
+        session: Session, auth_id: str, operator: str = "system", engine=None
+    ) -> None:
+        """Soft-delete a member by setting deleted_at.
+
+        Raises ReferenceError if the member still has active assets assigned.
+        """
         member = MemberService._get_active(session, auth_id)
+
+        if engine is not None:
+            from src.services.asset_metadata_service import AssetMetadataService
+
+            active_assets = AssetMetadataService.get_all_active_assets_for_member(
+                session, engine, auth_id
+            )
+            blocking = {
+                tbl: [r["id"] for r in rows]
+                for tbl, rows in active_assets.items()
+                if rows
+            }
+            if blocking:
+                details = "; ".join(
+                    f"{tbl} (id={ids})" for tbl, ids in blocking.items()
+                )
+                raise ReferenceError(
+                    f"Deletion denied: Active assets still assigned to user. "
+                    f"Resolve the following before deleting: {details}"
+                )
+
         from src.models.base import _utcnow
 
         now = _utcnow()

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import click
 
+from src.cli.asset_cli import asset_cli
 from src.cli.group_cli import group_cli
 from src.cli.member_cli import member_cli
 from src.cli.position_cli import position_cli
@@ -46,6 +47,7 @@ def cli(ctx: click.Context, db_path: Path) -> None:
 cli.add_command(group_cli)
 cli.add_command(position_cli)
 cli.add_command(member_cli)
+cli.add_command(asset_cli)
 
 if __name__ == "__main__":
     cli()
