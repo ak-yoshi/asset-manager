@@ -212,13 +212,16 @@ def asset_history_cmd(ctx: click.Context, table: str, asset_id: int) -> None:
     help="Path to CSV file.",
 )
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.option("--overwrite/--append", default=False, help="Overwrite existing records (default: append mode, error on conflict).")
 @click.pass_context
-def import_assets(ctx: click.Context, table_name: str, csv_path: Path, operator: str) -> None:
+def import_assets(ctx: click.Context, table_name: str, csv_path: Path, operator: str, overwrite: bool) -> None:
     """Import assets from a CSV file into TABLE_NAME."""
+    from src.services.csv_import_service import ImportMode
     session: Session = ctx.obj["session"]
     engine: Engine = ctx.obj["engine"]
+    mode = ImportMode.OVERWRITE if overwrite else ImportMode.APPEND
     try:
-        result = CsvImportService.import_assets(session, engine, table_name, csv_path, operator=operator)
+        result = CsvImportService.import_assets(session, engine, table_name, csv_path, operator=operator, mode=mode)
     except NotFoundError:
         click.echo(f"Asset table '{table_name}' does not exist.", err=True)
         ctx.exit(1)
@@ -238,4 +241,8 @@ def import_assets(ctx: click.Context, table_name: str, csv_path: Path, operator:
     click.echo("Import completed.")
     click.echo(f"Total rows: {result.total}")
     click.echo(f"Inserted: {result.inserted}")
+    if result.updated:
+        click.echo(f"Updated: {result.updated}")
+    if result.skipped:
+        click.echo(f"Skipped: {result.skipped}")
     click.echo(f"Failed: {result.failed}")

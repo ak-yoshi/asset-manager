@@ -89,13 +89,15 @@ def delete_position(ctx: click.Context, position_id: int) -> None:
     help="Path to CSV file.",
 )
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.option("--overwrite/--append", default=False, help="Overwrite existing records (default: append mode, error on conflict).")
 @click.pass_context
-def import_positions(ctx: click.Context, csv_path: Path, operator: str) -> None:
+def import_positions(ctx: click.Context, csv_path: Path, operator: str, overwrite: bool) -> None:
     """Import positions from a CSV file."""
-    del operator
+    from src.services.csv_import_service import ImportMode
     session: Session = ctx.obj["session"]
+    mode = ImportMode.OVERWRITE if overwrite else ImportMode.APPEND
     try:
-        result = CsvImportService.import_positions(session, csv_path)
+        result = CsvImportService.import_positions(session, csv_path, mode=mode)
     except HeaderValidationError as exc:
         click.echo("CSV validation error:", err=True)
         click.echo("Missing required columns:", err=True)
@@ -111,4 +113,8 @@ def import_positions(ctx: click.Context, csv_path: Path, operator: str) -> None:
     click.echo("Import completed.")
     click.echo(f"Total rows: {result.total}")
     click.echo(f"Inserted: {result.inserted}")
+    if result.updated:
+        click.echo(f"Updated: {result.updated}")
+    if result.skipped:
+        click.echo(f"Skipped: {result.skipped}")
     click.echo(f"Failed: {result.failed}")

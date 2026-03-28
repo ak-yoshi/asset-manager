@@ -205,12 +205,24 @@ def member_history(ctx: click.Context, auth_id: str) -> None:
     help="Path to CSV file.",
 )
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.option(
+    "--overwrite/--append",
+    default=False,
+    help="Overwrite existing records (default: append mode, error on conflict).",
+)
 @click.pass_context
-def import_members(ctx: click.Context, csv_path: Path, operator: str) -> None:
-    """Import members from a CSV file."""
+def import_members(ctx: click.Context, csv_path: Path, operator: str, overwrite: bool) -> None:
+    """Import members from a CSV file.
+
+    Supports group/position resolution by name (group, position columns) or by ID
+    (group_id, position_id columns). Supervisor is auto-assigned from the single
+    admin member in the same group when not explicitly specified.
+    """
+    from src.services.csv_import_service import ImportMode
     session: Session = ctx.obj["session"]
+    mode = ImportMode.OVERWRITE if overwrite else ImportMode.APPEND
     try:
-        result = CsvImportService.import_members(session, csv_path, operator=operator)
+        result = CsvImportService.import_members(session, csv_path, operator=operator, mode=mode)
     except HeaderValidationError as exc:
         click.echo("CSV validation error:", err=True)
         click.echo("Missing required columns:", err=True)
@@ -226,4 +238,8 @@ def import_members(ctx: click.Context, csv_path: Path, operator: str) -> None:
     click.echo("Import completed.")
     click.echo(f"Total rows: {result.total}")
     click.echo(f"Inserted: {result.inserted}")
+    if result.updated:
+        click.echo(f"Updated: {result.updated}")
+    if result.skipped:
+        click.echo(f"Skipped: {result.skipped}")
     click.echo(f"Failed: {result.failed}")
