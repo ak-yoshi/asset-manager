@@ -231,6 +231,11 @@ SQLite: row in "laptops" + rows in asset_history (single transaction)
 | Asset CLI | `src/cli/asset_cli.py` | **new** | Click command group `asset` with 6 subcommands |
 | Entry point | `main.py` | **modify** | Import and register `asset_cli` |
 | New migration | `alembic/versions/<rev>_asset_tables.py` | **new** | Adds `asset_table_metadata` and `asset_history` static tables |
+| **[v3]** CSV import service | `src/services/csv_import_service.py` | **new** | Batch CSV import for group, position, member, asset — orchestrates existing services; zero direct DB access |
+| **[v3]** Group CLI | `src/cli/group_cli.py` | **modify** | Add `import` subcommand |
+| **[v3]** Position CLI | `src/cli/position_cli.py` | **modify** | Add `import` subcommand |
+| **[v3]** Member CLI | `src/cli/member_cli.py` | **modify** | Add `import` subcommand |
+| **[v3]** Asset CLI | `src/cli/asset_cli.py` | **modify** | Add `import` subcommand |
 
 ---
 
@@ -953,6 +958,275 @@ def downgrade() -> None:
     op.drop_table("asset_table_metadata")
 ```
 
+### 8.11 **[v3]** New Exceptions for CSV Import
+
+**File:** `src/services/csv_import_service.py` (defined at module level; not added to `exceptions.py`)
+
+These are CSV-operational concerns rather than domain errors. They are raised
+only by `CsvImportService` and caught only by the four CSV import CLI handlers.
+
+```python
+class CsvImportError(Exception):
+    """Base exception for all CSV import failures."""
+
+class HeaderValidationError(CsvImportError):
+    """
+    Raised before any row is processed when one or more required CSV columns
+    are absent from the header row. Carries the full list of missing column
+    names so the CLI can print them all at once.
+    """
+    def __init__(self, missing: list[str]) -> None: ...
+    missing: list[str]          # e.g. ["email", "group_id"]
+
+class RowImportError(CsvImportError):
+    """
+    Raised on the first data row that cannot be inserted.
+    Carries the 1-based row number and the human-readable failure reason.
+    """
+    def __init__(self, row_number: int, reason: str) -> None: ...
+    row_number: int             # 1-based (header = row 0 internally)
+    reason: str                 # str(original_exception)
+```
+
+### 8.12 **[v3]** New Service: `CsvImportService`
+
+**File:** `src/services/csv_import_service.py`
+
+**Responsibilities:**
+- Parse CSV headers; validate required columns before any row is processed.
+- Iterate data rows; transform cell values to typed service parameters.
+- Delegate each row to `GroupService.create`, `PositionService.create`,
+  `MemberService.create`, or `AssetService.add`.
+- Wrap per-row `AssetManagerError` / `ValueError` into `RowImportError`.
+- Return an `ImportResult` dataclass on success.
+- **Zero direct DB access** — no `session.add()`, no SQLAlchemy Core calls.
+- **stdlib `csv` only** — no third-party parsing libraries.
+
+```python
+from __future__ import annotations
+import csv
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar
+
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+
+@dataclass
+class ImportResult:
+    total: int       # data rows in CSV (header excluded)
+    inserted: int    # rows successfully flushed (equals total on success)
+    failed: int      # always 0 on success; always 1 on RowImportError
+
+
+class CsvImportService:
+
+    _REQUIRED: ClassVar[dict[str, list[str]]] = {
+        "group":    ["name"],
+        "position": ["name", "is_admin"],
+        "member":   ["auth_id", "last_name", "first_name",
+                     "email", "group_id", "position_id"],
+        "asset":    ["asset_name", "auth_id"],
+    }
+
+    # ── Private helpers ────────────────────────────────────────────────
+
+    @staticmethod
+    def _validate_headers(
+        fieldnames: list[str] | None,
+        required: list[str],
+    ) -> None:
+        """
+        Raise HeaderValidationError listing ALL absent required columns at once.
+        fieldnames=None (completely empty file) is treated as [] →
+        all required columns are reported as missing.
+        """
+
+    @staticmethod
+    def _parse_bool(value: str, column: str, row_number: int) -> bool:
+        """
+        Case-insensitive boolean coercion.
+          'true' | '1' | 'yes'  →  True
+          'false'| '0' | 'no'   →  False
+        Raises RowImportError for any other value.
+        """
+
+    @staticmethod
+    def _parse_int(value: str, column: str, row_number: int) -> int:
+        """
+        Integer coercion via int(value.strip(), 10).
+        Raises RowImportError if value is not a valid base-10 integer.
+        """
+
+    @staticmethod
+    def _coerce_optional(value: str) -> str | None:
+        """
+        Return None if value.strip() == '', else return value.strip().
+        Used for supervisor, storage_location, identification_number.
+        """
+
+    # ── Public import methods ──────────────────────────────────────────
+
+    @staticmethod
+    def import_groups(
+        session: Session,
+        csv_path: Path,
+    ) -> ImportResult:
+        """
+        Import groups. CSV required columns: name.
+        Opens csv_path with encoding='utf-8-sig', newline=''.
+        Validates headers, then for each row calls GroupService.create().
+        Wraps AssetManagerError | ValueError as RowImportError.
+        Does NOT commit — caller owns the transaction.
+        """
+
+    @staticmethod
+    def import_positions(
+        session: Session,
+        csv_path: Path,
+    ) -> ImportResult:
+        """
+        Import positions. CSV required columns: name, is_admin.
+        Validates headers; converts is_admin via _parse_bool();
+        calls PositionService.create().
+        Wraps AssetManagerError | ValueError as RowImportError.
+        Does NOT commit.
+        """
+
+    @staticmethod
+    def import_members(
+        session: Session,
+        csv_path: Path,
+        operator: str,
+    ) -> ImportResult:
+        """
+        Import members. Required CSV columns: auth_id, last_name, first_name,
+        email, group_id, position_id. Optional: supervisor, operator.
+        Validates required headers only (supervisor/operator not required).
+        Per row:
+          - _parse_int() for group_id and position_id
+          - _coerce_optional(row.get('supervisor', '')) → supervisor_auth_id
+          - operator column in CSV is IGNORED; CLI --operator used for all rows
+          - Calls MemberService.create()
+        Wraps AssetManagerError | ValueError as RowImportError.
+        Does NOT commit.
+        """
+
+    @staticmethod
+    def import_assets(
+        session: Session,
+        engine: Engine,
+        table_name: str,
+        csv_path: Path,
+        operator: str,
+    ) -> ImportResult:
+        """
+        Import assets into an existing dynamic table.
+        Required CSV columns: asset_name, auth_id.
+        Optional CSV columns: storage_location, identification_number.
+
+        Step 1 (before opening CSV):
+          AssetMetadataService.get_table_metadata(session, table_name)
+          → propagates NotFoundError to CLI if table is absent.
+
+        Step 2: Open csv_path with encoding='utf-8-sig', newline=''.
+        Step 3: Validate required headers.
+        Step 4: Detect optional column presence once (not per-row):
+          has_id_num = 'identification_number' in (fieldnames or [])
+          has_storage = 'storage_location' in (fieldnames or [])
+
+        Step 5: Per row:
+          - _coerce_optional() for storage_location and identification_number
+          - Call AssetService.add(...) passing identification_number kwarg
+            only if has_id_num is True (prevents ValidationError on tables
+            without that column).
+
+        Step 6: Wrap AssetManagerError | ValueError as RowImportError.
+        Does NOT commit.
+        """
+```
+
+### 8.13 **[v3]** CLI Command Signatures — CSV Import
+
+All four import commands follow the existing error-handling pattern:
+extract `session` (and `engine` for asset import) from `ctx.obj`; catch
+`HeaderValidationError` → formatted column list + `ctx.exit(1)`;
+catch `RowImportError` → formatted row error + `ctx.exit(1)`;
+catch `AssetManagerError | ValueError` → standard error output + `ctx.exit(1)`.
+
+#### Addition to `group_cli.py`
+
+```python
+@group_cli.command("import")
+@click.option(
+    "--csv", "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file (columns: name).",
+)
+@click.option("--operator", default="system", show_default=True,
+              help="Operator auth ID (for audit log).")
+@click.pass_context
+def import_groups_cmd(ctx: click.Context, csv_path: Path, operator: str) -> None:
+    """Bulk import groups from a CSV file."""
+```
+
+#### Addition to `position_cli.py`
+
+```python
+@position_cli.command("import")
+@click.option(
+    "--csv", "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file (columns: name, is_admin).",
+)
+@click.option("--operator", default="system", show_default=True,
+              help="Operator auth ID (for audit log).")
+@click.pass_context
+def import_positions_cmd(ctx: click.Context, csv_path: Path, operator: str) -> None:
+    """Bulk import positions from a CSV file."""
+```
+
+#### Addition to `member_cli.py`
+
+```python
+@member_cli.command("import")
+@click.option(
+    "--csv", "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file (required: auth_id, last_name, first_name, email, group_id, position_id).",
+)
+@click.option("--operator", required=True, help="Operator auth ID (for audit log).")
+@click.pass_context
+def import_members_cmd(ctx: click.Context, csv_path: Path, operator: str) -> None:
+    """Bulk import members from a CSV file."""
+```
+
+#### Addition to `asset_cli.py`
+
+```python
+@asset_cli.command("import")
+@click.argument("table_name")
+@click.option(
+    "--csv", "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file (required: asset_name, auth_id; optional: storage_location, identification_number).",
+)
+@click.option("--operator", required=True, help="Operator auth ID (for audit log).")
+@click.pass_context
+def import_assets_cmd(
+    ctx: click.Context,
+    table_name: str,
+    csv_path: Path,
+    operator: str,
+) -> None:
+    """Bulk import assets into TABLE_NAME from a CSV file."""
+```
+
 ---
 
 ## 9. Dynamic Table Generation — Design Detail
@@ -1154,3 +1428,184 @@ must be explicit at the service layer.
 | Q6 | Should `schema_version` in `asset_table_metadata` be auto-incremented by the service when columns are added, or managed manually? | Affects any future `add-column` command. |
 | Q7 | Should the reserved-word denylist in `_validate_table_name()` be implemented in v2 or deferred? | Low risk; operators are trusted, but good practice to implement. |
 | Q8 | Should `get_all_active_assets_for_member` be exposed via a `member assets --auth-id X` CLI command? | Minor surface area decision for the implementation plan. |
+| Q9 | Should the `operator` column in the member CSV be honoured per-row in a future version, or permanently ignored in favour of the CLI flag? | Low impact for v3; worth noting for audit-trail completeness. |
+| Q10 | Should `import_assets` pre-detect optional column presence by reflecting the dynamic table schema rather than inferring from CSV headers alone? | Pre-reflect approach is more robust; current design uses header presence as the signal. |
+| Q11 | Should a `--dry-run` flag be added to import commands to validate CSV without committing? | Requires explicit `session.rollback()` at CLI level after a full validation pass. Deferred to v4. |
+| Q12 | Should row numbers in `RowImportError` count from the header row (spreadsheet convention) or from the first data row? | Current design: 1-based data row. Confirm with operators' mental model before implementation. |
+
+---
+
+## 14. CSV Import Feature (v3)
+
+> Branch: `feature/csv-import`  
+> Extension date: 2026-03-28  
+> Stack addition: Python stdlib `csv` module only — no new runtime dependencies
+
+---
+
+### 14.1 Overview
+
+The CSV import feature adds batch-insert capability for all four entity types.
+A single new service (`csv_import_service.py`) handles CSV parsing and
+row-by-row delegation to existing services. No new DB operations are
+introduced — `CsvImportService` is a thin orchestration layer.
+
+**Design principles:**
+
+| Principle | Decision |
+|-----------|----------|
+| All-or-nothing | One transaction per import file; any row failure rolls back all prior inserts |
+| Fail-fast headers | Required-column check runs before iterating a single data row |
+| Zero new DB surface | All persistence delegated to existing `*.create()` / `*.add()` service methods |
+| stdlib-only parsing | `csv.DictReader` with `encoding='utf-8-sig'`, `newline=''` |
+| Operator authority | CLI `--operator` flag is authoritative for all rows; any `operator` column in member CSV is silently ignored |
+
+---
+
+### 14.2 Required CSV Columns per Entity
+
+| Entity | Required columns | Optional columns | Notes |
+|--------|----------------|------------------|-------|
+| `group` | `name` | — | |
+| `position` | `name`, `is_admin` | — | `is_admin` must be a recognisable boolean string (see §14.7) |
+| `member` | `auth_id`, `last_name`, `first_name`, `email`, `group_id`, `position_id` | `supervisor`, `operator` | `operator` ignored; `supervisor` empty → `None` |
+| `asset` | `asset_name`, `auth_id` | `storage_location`, `identification_number` | Absent optional column → `None` for all rows (not a validation error) |
+
+---
+
+### 14.3 Column Mapping Tables (CSV → Service Parameters)
+
+#### 14.3.1 `group` CSV → `GroupService.create(session, name)`
+
+| CSV column | Service parameter | Type coercion | Notes |
+|-----------|------------------|--------------|-------|
+| `name` | `name` | `str.strip()` | |
+
+#### 14.3.2 `position` CSV → `PositionService.create(session, name, is_admin)`
+
+| CSV column | Service parameter | Type coercion | Notes |
+|-----------|------------------|--------------|-------|
+| `name` | `name` | `str.strip()` | |
+| `is_admin` | `is_admin` | `_parse_bool()` | `RowImportError` on unrecognised value |
+
+#### 14.3.3 `member` CSV → `MemberService.create(session, auth_id, last_name, first_name, email, group_id, position_id, supervisor_auth_id, operator)`
+
+| CSV column | Service parameter | Type coercion | Notes |
+|-----------|------------------|--------------|-------|
+| `auth_id` | `auth_id` | `str.strip()` | |
+| `last_name` | `last_name` | `str.strip()` | |
+| `first_name` | `first_name` | `str.strip()` | |
+| `email` | `email` | `str.strip()` | |
+| `group_id` | `group_id` | `_parse_int()` | `RowImportError` on non-integer |
+| `position_id` | `position_id` | `_parse_int()` | `RowImportError` on non-integer |
+| `supervisor` | `supervisor_auth_id` | `_coerce_optional()` | Empty/whitespace-only → `None` |
+| `operator` *(optional)* | *(ignored)* | — | CLI `--operator` always used |
+
+#### 14.3.4 `asset` CSV → `AssetService.add(session, engine, table_name, asset_name, auth_id, storage_location, identification_number, operator)`
+
+| CSV column | Service parameter | Type coercion | Notes |
+|-----------|------------------|--------------|-------|
+| `asset_name` | `asset_name` | `str.strip()` | |
+| `auth_id` | `auth_id` | `str.strip()` | |
+| `storage_location` *(optional)* | `storage_location` | `_coerce_optional()` | Column absent from header → `None` for all rows |
+| `identification_number` *(optional)* | `identification_number` | `_coerce_optional()` | Kwarg **omitted entirely** when column absent from header — prevents `ValidationError` from `AssetService.add` on tables without that column |
+
+---
+
+### 14.4 Error Handling Flow
+
+```
+CSV Import Error Handling
+══════════════════════════════════════════════════════════════════════
+
+Phase 1 — Asset table existence check  (asset import only)
+  ├─ AssetMetadataService.get_table_metadata(session, table_name)
+  │     raises NotFoundError?
+  │       → CLI catches AssetManagerError
+  │       → click.echo("Error: <msg>", err=True)
+  │       → ctx.exit(1)
+  │       → CSV not opened; zero flushes; no rollback needed
+  └─ Continue to Phase 2
+
+Phase 2 — Header validation  (before first data row, no SQL executed)
+  ├─ Open CSV; build DictReader; examine header
+  ├─ _validate_headers(fieldnames, required)
+  │     raises HeaderValidationError(missing=["email", "group_id"])?
+  │       → CLI catches HeaderValidationError
+  │       → click.echo("CSV validation error:")
+  │       → click.echo("Missing required columns:")
+  │       → for col in exc.missing: click.echo(f"  - {col}")
+  │       → ctx.exit(1)
+  │       → Zero flushes; no rollback needed
+  └─ Continue to Phase 3
+
+Phase 3 — Row processing  (inside single uncommitted transaction)
+  ├─ Row N raises AssetManagerError | ValueError during service call?
+  │       → CsvImportService wraps as RowImportError(row_number=N, reason=...)
+  │       → RowImportError propagates out of import_xxx()
+  │       → CLI catches RowImportError
+  │       → click.echo(f"Import failed at row {exc.row_number}:")
+  │       → click.echo(f"Reason: {exc.reason}")
+  │       → ctx.exit(1)
+  │       → session.commit() is NEVER called
+  │       → get_session() context-manager rollback discards rows 1..N-1
+  └─ All rows succeed → Phase 4
+
+Phase 4 — Success
+  ├─ import_xxx() returns ImportResult(total=N, inserted=N, failed=0)
+  ├─ CLI prints:
+  │     Import completed.
+  │     Total rows: N
+  │     Inserted: N
+  │     Failed: 0
+  └─ CLI exits cleanly → get_session() calls session.commit()
+```
+
+---
+
+### 14.5 CLI Command Signatures
+
+See §8.13 for full Click decorator signatures.  
+Summary table:
+
+| Command | Positional args | `--csv` | `--operator` default |
+|---------|----------------|---------|----------------------|
+| `asset-manager group import` | — | required | `"system"` |
+| `asset-manager position import` | — | required | `"system"` |
+| `asset-manager member import` | — | required | **required** (no default) |
+| `asset-manager asset import TABLE_NAME` | `TABLE_NAME` | required | **required** (no default) |
+
+---
+
+### 14.6 Transaction Boundary
+
+| Concern | Decision | Rationale |
+|---------|----------|-----------|
+| Session ownership | CLI layer (`ctx.obj["session"]`) | Unchanged from existing pattern in `main.py` |
+| Commit point | `get_session()` context manager on clean CLI exit | Standard pattern; no new mechanism |
+| Rollback trigger | Any exception escaping `import_xxx()` propagates to `ctx.exit(1)`, which causes `get_session().__exit__` to call `session.rollback()` | Automatic — no explicit `session.rollback()` needed in CLI or service code |
+| `CsvImportService` commits? | **Never** | Service only calls flush() indirectly via delegated service methods |
+| Partial insert on failure | **Impossible** | All flushed rows are in the single uncommitted transaction; rollback is total |
+| Savepoints / batching | None | Single global transaction; simplest correct design for departmental scale |
+
+---
+
+### 14.7 Edge Cases
+
+| Case | Handling |
+|------|----------|
+| **Empty CSV** (header only, 0 data rows) | `ImportResult(total=0, inserted=0, failed=0)` — success with nothing inserted |
+| **Completely empty file** | `DictReader.fieldnames` is `None`; `_validate_headers(None, required)` → `HeaderValidationError` listing all required columns |
+| **`is_admin` boolean variants** | `_parse_bool` matches `true/1/yes` (any case) → `True`; `false/0/no` → `False`; anything else → `RowImportError` |
+| **`supervisor` empty for non-admin member** | `_coerce_optional('') → None`; `MemberService.create()` raises `SupervisorConstraintError` → `RowImportError` |
+| **`supervisor` non-empty for admin member** | Value passed as-is; `MemberService.create()` raises `SupervisorConstraintError` → `RowImportError` |
+| **`group_id` / `position_id` non-integer (e.g. `"engineering"`)** | `_parse_int()` raises `RowImportError` before calling `MemberService.create()` |
+| **Duplicate `auth_id` or `email` within same CSV** | Row N fails with `DuplicateError` from `MemberService.create()` → `RowImportError`; all prior rows rolled back |
+| **`identification_number` absent from asset CSV header** | Pre-detected once before row iteration; `AssetService.add()` called **without** the kwarg — avoids `ValidationError` on dynamic tables without that column |
+| **`identification_number` in header, cell empty** | `_coerce_optional('') → None`; `AssetService.add(identification_number=None)` → stored as `NULL` |
+| **`storage_location` empty** | `_coerce_optional('') → None`; stored as `NULL` |
+| **UTF-8 BOM** (Excel-exported CSV) | File opened with `encoding='utf-8-sig'` — BOM stripped transparently |
+| **Windows CRLF line endings** | `newline=''` passed to `open()`; `csv` module handles all platform newlines |
+| **Trailing/leading whitespace in cells** | All string fields passed through `.strip()` before reaching service methods |
+| **Asset table not registered** | `AssetMetadataService.get_table_metadata()` raises `NotFoundError` before CSV is opened; CLI prints error and exits 1 |
+| **Row number in error messages** | 1-based data-row number (first data row = row 1; header is row 0 internally) — matches operators' spreadsheet mental model |
