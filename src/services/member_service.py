@@ -340,8 +340,19 @@ class MemberService:
             active_assets = AssetMetadataService.get_all_active_assets_for_member(
                 session, engine, auth_id
             )
-            if any(rows for rows in active_assets.values()):
-                raise ReferenceError("Deletion denied: Active assets still assigned to user.")
+            blocking = {
+                tbl: [r["id"] for r in rows]
+                for tbl, rows in active_assets.items()
+                if rows
+            }
+            if blocking:
+                details = "; ".join(
+                    f"{tbl} (id={ids})" for tbl, ids in blocking.items()
+                )
+                raise ReferenceError(
+                    f"Deletion denied: Active assets still assigned to user. "
+                    f"Resolve the following before deleting: {details}"
+                )
 
         from src.models.base import _utcnow
 
