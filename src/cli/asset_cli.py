@@ -39,6 +39,11 @@ def create_table(ctx: click.Context, name: str, description: str | None, operato
 @click.option("--asset-name", required=True, help="Name/label for the asset.")
 @click.option("--auth-id", required=True, help="auth_id of the member the asset is assigned to.")
 @click.option("--storage-location", default=None, help="Storage location.")
+@click.option(
+    "--identification-number",
+    default=None,
+    help="Identification number (alphanumeric and special characters allowed).",
+)
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
 @click.pass_context
 def add_asset(
@@ -47,6 +52,7 @@ def add_asset(
     asset_name: str,
     auth_id: str,
     storage_location: str | None,
+    identification_number: str | None,
     operator: str,
 ) -> None:
     """Add a new asset record to an asset table."""
@@ -60,6 +66,7 @@ def add_asset(
             asset_name=asset_name,
             auth_id=auth_id,
             storage_location=storage_location,
+            identification_number=identification_number,
             operator=operator,
         )
         click.echo(f"Added asset id={asset_id} to table '{table}'.")
@@ -73,6 +80,8 @@ def add_asset(
 @click.option("--asset-id", required=True, type=int, help="Asset record ID.")
 @click.option("--asset-name", default=None, help="New asset name.")
 @click.option("--storage-location", default=None, help="New storage location.")
+@click.option("--auth-id", default=None, help="New auth_id to reassign this asset to.")
+@click.option("--identification-number", default=None, help="New identification number.")
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
 @click.pass_context
 def update_asset(
@@ -81,6 +90,8 @@ def update_asset(
     asset_id: int,
     asset_name: str | None,
     storage_location: str | None,
+    auth_id: str | None,
+    identification_number: str | None,
     operator: str,
 ) -> None:
     """Update fields on an existing asset record."""
@@ -91,6 +102,10 @@ def update_asset(
         fields["asset_name"] = asset_name
     if storage_location is not None:
         fields["storage_location"] = storage_location
+    if auth_id is not None:
+        fields["auth_id"] = auth_id
+    if identification_number is not None:
+        fields["identification_number"] = identification_number
     if not fields:
         click.echo("No fields to update.", err=True)
         ctx.exit(1)
@@ -98,6 +113,24 @@ def update_asset(
     try:
         AssetService.update(session, engine, table_name=table, asset_id=asset_id, operator=operator, **fields)
         click.echo(f"Updated asset id={asset_id} in table '{table}'.")
+    except (AssetManagerError, ValueError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        ctx.exit(1)
+
+
+@asset_cli.command("upgrade-table")
+@click.option("--name", required=True, help="Asset table name to upgrade.")
+@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.pass_context
+def upgrade_table(ctx: click.Context, name: str, operator: str) -> None:
+    """Add the identification_number column to an existing asset table (schema v1 -> v2)."""
+    session: Session = ctx.obj["session"]
+    engine: Engine = ctx.obj["engine"]
+    try:
+        record = AssetMetadataService.upgrade_table_schema(session, engine, name, operator=operator)
+        click.echo(
+            f"Asset table '{record.table_name}' upgraded to schema_version={record.schema_version}."
+        )
     except (AssetManagerError, ValueError) as exc:
         click.echo(f"Error: {exc}", err=True)
         ctx.exit(1)

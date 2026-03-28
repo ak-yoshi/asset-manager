@@ -44,6 +44,7 @@ class AssetService:
         asset_name: str,
         auth_id: str,
         storage_location: str | None = None,
+        identification_number: str | None = None,
         operator: str = "system",
     ) -> int:
         """Insert a new asset record and return its id."""
@@ -63,24 +64,34 @@ class AssetService:
 
         tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
         now = _utcnow()
-        result = session.execute(
-            tbl.insert().values(
-                asset_name=asset_name,
-                auth_id=auth_id,
-                storage_location=storage_location,
-                created_at=now,
-                updated_at=now,
-                deleted_at=None,
-            )
-        )
+        insert_vals: dict = {
+            "asset_name": asset_name,
+            "auth_id": auth_id,
+            "storage_location": storage_location,
+            "created_at": now,
+            "updated_at": now,
+            "deleted_at": None,
+        }
+        if identification_number is not None:
+            if "identification_number" not in {c.key for c in tbl.c}:
+                raise ValidationError(
+                    f"Table '{table_name}' does not have an identification_number column. "
+                    "Run 'asset upgrade-table' first."
+                )
+            insert_vals["identification_number"] = identification_number
+
+        result = session.execute(tbl.insert().values(**insert_vals))
         session.flush()
         asset_id = result.inserted_primary_key[0]
 
-        for field, value in [
+        history_fields = [
             ("asset_name", asset_name),
             ("auth_id", auth_id),
             ("storage_location", storage_location),
-        ]:
+        ]
+        if identification_number is not None:
+            history_fields.append(("identification_number", identification_number))
+        for field, value in history_fields:
             AssetService._record_history(session, table_name, asset_id, field, None, value, operator)
 
         return asset_id
@@ -121,8 +132,15 @@ class AssetService:
                 raise NotFoundError(f"Active member with auth_id='{new_auth_id}' not found.")
 
         tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
+        valid_columns = {c.key for c in tbl.c}
+
         changes: dict = {}
         for field, new_value in fields.items():
+            if field not in valid_columns:
+                raise ValidationError(
+                    f"Column '{field}' does not exist in table '{table_name}'. "
+                    "Run 'asset upgrade-table' first if adding identification_number."
+                )
             old_value = current.get(field)
             if old_value != new_value:
                 changes[field] = (old_value, new_value)
