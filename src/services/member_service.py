@@ -11,6 +11,7 @@ from src.models.position import Position
 from src.services.exceptions import (
     DuplicateError,
     NotFoundError,
+    ReferenceError,
     SupervisorConstraintError,
     ValidationError,
 )
@@ -328,9 +329,24 @@ class MemberService:
         return member
 
     @staticmethod
-    def soft_delete(session: Session, auth_id: str, operator: str = "system") -> None:
-        """Soft-delete a member by setting deleted_at."""
+    def soft_delete(
+        session: Session, auth_id: str, operator: str = "system", engine=None
+    ) -> None:
+        """Soft-delete a member by setting deleted_at.
+
+        Raises ReferenceError if the member still has active assets assigned.
+        """
         member = MemberService._get_active(session, auth_id)
+
+        if engine is not None:
+            from src.services.asset_metadata_service import AssetMetadataService
+
+            active_assets = AssetMetadataService.get_all_active_assets_for_member(
+                session, engine, auth_id
+            )
+            if any(rows for rows in active_assets.values()):
+                raise ReferenceError("Deletion denied: Active assets still assigned to user.")
+
         from src.models.base import _utcnow
 
         now = _utcnow()

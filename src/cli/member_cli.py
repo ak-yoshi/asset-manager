@@ -161,7 +161,12 @@ def delete_member(ctx: click.Context, auth_id: str, operator: str) -> None:
     """Soft-delete a member identified by AUTH_ID."""
     session: Session = ctx.obj["session"]
     try:
-        MemberService.soft_delete(session, auth_id, operator=operator)
+        MemberService.soft_delete(
+            session,
+            auth_id=auth_id,
+            operator=operator,
+            engine=ctx.obj["engine"],
+        )
         click.echo(f"Member '{auth_id}' has been soft-deleted.")
     except AssetManagerError as exc:
         click.echo(f"Error: {exc}", err=True)
