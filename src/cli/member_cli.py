@@ -1,8 +1,11 @@
 """CLI commands for member management."""
+from pathlib import Path
+
 import click
 from sqlalchemy.orm import Session
 
-from src.services.exceptions import AssetManagerError
+from src.services.csv_import_service import CsvImportService
+from src.services.exceptions import AssetManagerError, HeaderValidationError, RowImportError
 from src.services.history_service import HistoryService
 from src.services.member_service import MemberService, _UNSET
 
@@ -191,3 +194,36 @@ def member_history(ctx: click.Context, auth_id: str) -> None:
             f"{str(e.changed_at):<35} {e.field_name:<25} "
             f"{str(e.old_value or ''):<30} {str(e.new_value or ''):<30} {e.changed_by}"
         )
+
+
+@member_cli.command("import")
+@click.option(
+    "--csv",
+    "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file.",
+)
+@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.pass_context
+def import_members(ctx: click.Context, csv_path: Path, operator: str) -> None:
+    """Import members from a CSV file."""
+    session: Session = ctx.obj["session"]
+    try:
+        result = CsvImportService.import_members(session, csv_path, operator=operator)
+    except HeaderValidationError as exc:
+        click.echo("CSV validation error:", err=True)
+        click.echo("Missing required columns:", err=True)
+        for col in exc.missing:
+            click.echo(f"- {col}", err=True)
+        ctx.exit(1)
+        return
+    except RowImportError as exc:
+        click.echo(f"Import failed at row {exc.row_number}:", err=True)
+        click.echo(f"Reason: {exc.reason}", err=True)
+        ctx.exit(1)
+        return
+    click.echo("Import completed.")
+    click.echo(f"Total rows: {result.total}")
+    click.echo(f"Inserted: {result.inserted}")
+    click.echo(f"Failed: {result.failed}")

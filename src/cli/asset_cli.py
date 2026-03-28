@@ -1,13 +1,16 @@
 """CLI commands for asset management."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import click
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from src.services.csv_import_service import CsvImportService
 from src.services.asset_metadata_service import AssetMetadataService
 from src.services.asset_service import AssetService
-from src.services.exceptions import AssetManagerError
+from src.services.exceptions import AssetManagerError, HeaderValidationError, NotFoundError, RowImportError
 
 
 @click.group("asset")
@@ -197,3 +200,42 @@ def asset_history_cmd(ctx: click.Context, table: str, asset_id: int) -> None:
             f"[{entry.operated_at}] {entry.field_name}: "
             f"{entry.old_value!r} -> {entry.new_value!r}  (by {entry.operator})"
         )
+
+
+@asset_cli.command("import")
+@click.argument("table_name")
+@click.option(
+    "--csv",
+    "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file.",
+)
+@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.pass_context
+def import_assets(ctx: click.Context, table_name: str, csv_path: Path, operator: str) -> None:
+    """Import assets from a CSV file into TABLE_NAME."""
+    session: Session = ctx.obj["session"]
+    engine: Engine = ctx.obj["engine"]
+    try:
+        result = CsvImportService.import_assets(session, engine, table_name, csv_path, operator=operator)
+    except NotFoundError:
+        click.echo(f"Asset table '{table_name}' does not exist.", err=True)
+        ctx.exit(1)
+        return
+    except HeaderValidationError as exc:
+        click.echo("CSV validation error:", err=True)
+        click.echo("Missing required columns:", err=True)
+        for col in exc.missing:
+            click.echo(f"- {col}", err=True)
+        ctx.exit(1)
+        return
+    except RowImportError as exc:
+        click.echo(f"Import failed at row {exc.row_number}:", err=True)
+        click.echo(f"Reason: {exc.reason}", err=True)
+        ctx.exit(1)
+        return
+    click.echo("Import completed.")
+    click.echo(f"Total rows: {result.total}")
+    click.echo(f"Inserted: {result.inserted}")
+    click.echo(f"Failed: {result.failed}")

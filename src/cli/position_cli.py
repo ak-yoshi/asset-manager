@@ -1,8 +1,11 @@
 """CLI commands for position management."""
+from pathlib import Path
+
 import click
 from sqlalchemy.orm import Session
 
-from src.services.exceptions import AssetManagerError
+from src.services.csv_import_service import CsvImportService
+from src.services.exceptions import AssetManagerError, HeaderValidationError, RowImportError
 from src.services.position_service import PositionService
 
 
@@ -75,3 +78,37 @@ def delete_position(ctx: click.Context, position_id: int) -> None:
     except (AssetManagerError, ValueError) as exc:
         click.echo(f"Error: {exc}", err=True)
         ctx.exit(1)
+
+
+@position_cli.command("import")
+@click.option(
+    "--csv",
+    "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file.",
+)
+@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.pass_context
+def import_positions(ctx: click.Context, csv_path: Path, operator: str) -> None:
+    """Import positions from a CSV file."""
+    del operator
+    session: Session = ctx.obj["session"]
+    try:
+        result = CsvImportService.import_positions(session, csv_path)
+    except HeaderValidationError as exc:
+        click.echo("CSV validation error:", err=True)
+        click.echo("Missing required columns:", err=True)
+        for col in exc.missing:
+            click.echo(f"- {col}", err=True)
+        ctx.exit(1)
+        return
+    except RowImportError as exc:
+        click.echo(f"Import failed at row {exc.row_number}:", err=True)
+        click.echo(f"Reason: {exc.reason}", err=True)
+        ctx.exit(1)
+        return
+    click.echo("Import completed.")
+    click.echo(f"Total rows: {result.total}")
+    click.echo(f"Inserted: {result.inserted}")
+    click.echo(f"Failed: {result.failed}")
