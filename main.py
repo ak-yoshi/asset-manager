@@ -5,6 +5,7 @@ from pathlib import Path
 import click
 
 from src.cli.asset_cli import asset_cli
+from src.cli.backup_cli import backup_cli
 from src.cli.group_cli import group_cli
 from src.cli.member_cli import member_cli
 from src.cli.position_cli import position_cli
@@ -48,6 +49,7 @@ cli.add_command(group_cli)
 cli.add_command(position_cli)
 cli.add_command(member_cli)
 cli.add_command(asset_cli)
+cli.add_command(backup_cli)
 
 if __name__ == "__main__":
     cli()

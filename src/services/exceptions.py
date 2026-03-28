@@ -44,3 +44,7 @@ class RowImportError(CsvImportError):
         self.row_number = row_number
         self.reason = reason
         super().__init__(f"Row {row_number}: {reason}")
+
+
+class BackupError(AssetManagerError):
+    """Raised when a backup or restore operation fails."""

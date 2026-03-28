@@ -17,6 +17,7 @@
    - [group（グループ管理）](#groupグループ管理)
    - [position（役職管理）](#position役職管理)
    - [member（メンバー管理）](#memberメンバー管理)
+   - [backup（バックアップ管理）](#backupバックアップ管理)
 7. [使用例](#使用例)
 8. [業務ルール](#業務ルール)
 9. [データベース情報](#データベース情報)
@@ -676,6 +677,8 @@ uv run alembic downgrade -1
 | 資産管理機能 | 備品・機材などの資産をメンバーや部署に紐付けて管理する |
 | GUI フロントエンド | Web または デスクトップ GUI による操作インターフェースの提供 |
 
+- 自動スケジュールバックアップ（cron連携）
+
 ---
 
 *最終更新: 2026-03-27*
@@ -874,6 +877,73 @@ uv run asset-manager asset history --table TABLE_NAME --asset-id INT
 ```
 [2026-03-28 10:30:00+00:00] storage_location: '3F-棚A' -> '2F-棚B'  (by yamada.hanako)
 [2026-03-28 09:00:00+00:00] asset_name: None -> 'ThinkPad X1 Carbon'  (by system)
+```
+
+---
+
+## backup（バックアップ管理）
+
+データベースのバックアップ作成と復元を行います。
+
+### サブコマンド一覧
+
+| コマンド | 説明 |
+|---|---|
+| `backup create OUTPUT_PATH` | 現在のデータベースをバックアップファイルとして出力 |
+| `backup restore BACKUP_FILE` | バックアップファイルからデータベースを復元 |
+
+---
+
+### `backup create OUTPUT_PATH`
+
+現在のデータベースを指定されたパスにバックアップとして保存します。
+
+```
+uv run main.py backup create backups/backup_20260328.db
+```
+
+| 引数 | 説明 |
+|---|---|
+| `OUTPUT_PATH` | バックアップファイルの出力先パス |
+
+**動作:**
+
+- SQLite 公式 Backup API (`sqlite3.Connection.backup()`) を使用
+- WAL モード対応・トランザクション整合保証
+- 出力ディレクトリが存在しない場合は自動作成
+- 既存ファイルが存在する場合は上書き確認プロンプト
+
+**成功時出力:**
+```
+Backup completed successfully.
+Output: backups/backup_20260328.db
+```
+
+---
+
+### `backup restore BACKUP_FILE`
+
+バックアップファイルから現在のデータベースを上書き復元します。
+
+```
+uv run main.py backup restore backups/backup_20260328.db
+```
+
+| 引数 | 説明 |
+|---|---|
+| `BACKUP_FILE` | 復元元のバックアップファイルパス |
+
+**動作:**
+
+- 復元前に WARNING プロンプトで確認（デフォルト: N）
+- 自動ロールバック保護（復元失敗時は元 DB を自動復旧）
+- 復元後にデータベース接続を自動再初期化
+- バックアップファイルの SQLite 形式を事前検証
+
+**成功時出力:**
+```
+Restore completed successfully.
+Database restarted.
 ```
 
 ---
