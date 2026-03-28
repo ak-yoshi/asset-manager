@@ -679,3 +679,326 @@ uv run alembic downgrade -1
 ---
 
 *最終更新: 2026-03-27*
+
+---
+
+---
+
+## 資産管理機能の概要
+
+Asset Manager v2 では、備品・機材などの **資産（Asset）** をメンバーに紐付けて管理する機能が追加されました。
+
+### 設計の特徴
+
+| 特徴 | 内容 |
+|---|---|
+| 動的テーブル生成 | 資産カテゴリごとに独立した DB テーブルを作成する。例: `pc_assets`、`monitor_assets` |
+| メンバー連携 | 各資産は `auth_id` を通じてアクティブなメンバーに紐付く（外部キー制約） |
+| ソフトデリート | 資産の削除は `deleted_at` タイムスタンプの設定による論理削除 |
+| 変更履歴の自動記録 | 追加・更新・削除の操作はフィールドレベルで `asset_history` テーブルに記録される |
+| メタデータ管理 | 登録済みテーブルの一覧は `asset_table_metadata` で管理される |
+
+---
+
+## 資産テーブル仕様
+
+`asset create-table` で作成されるすべての資産テーブルは以下の固定カラムを持ちます。
+
+| カラム名 | 型 | 説明 |
+|---|---|---|
+| `id` | INTEGER (PK) | 自動採番の主キー |
+| `asset_name` | VARCHAR(256) | 資産の名称・ラベル（必須） |
+| `auth_id` | VARCHAR(128) | 割り当て先メンバーの auth_id（FK → `members.auth_id`、必須） |
+| `storage_location` | VARCHAR(512) | 保管場所（省略可） |
+| `created_at` | DATETIME | レコード作成日時（UTC） |
+| `updated_at` | DATETIME | 最終更新日時（UTC） |
+| `deleted_at` | DATETIME | 論理削除日時（NULL = アクティブ） |
+
+### テーブル名のルール
+
+| ルール | 詳細 |
+|---|---|
+| 使用文字 | 小文字英字・数字・アンダースコア（`a-z0-9_`）のみ |
+| 先頭文字 | 小文字英字（`a-z`）で始まる必要がある |
+| 最大長 | 55 文字まで |
+| 予約名 | `groups`、`positions`、`members`、`member_history`、`asset_table_metadata`、`asset_history` は使用不可 |
+
+---
+
+## コマンドリファレンス — asset
+
+### `asset create-table`
+
+新しい資産テーブルを作成し、`asset_table_metadata` に登録します。
+
+```
+uv run asset-manager asset create-table --name TABLE_NAME [--description TEXT] [--operator TEXT]
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--name` | ✓ | 作成するテーブル名（テーブル名ルールを参照） |
+| `--description` | — | テーブルの説明文（省略可） |
+| `--operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+**出力例:**
+```
+Created asset table 'pc_assets' (schema_version=1).
+```
+
+---
+
+### `asset add`
+
+資産テーブルに新しいレコードを追加します。
+
+```
+uv run asset-manager asset add \
+  --table TABLE_NAME \
+  --asset-name TEXT \
+  --auth-id TEXT \
+  [--storage-location TEXT] \
+  [--operator TEXT]
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--table` | ✓ | 追加先の資産テーブル名 |
+| `--asset-name` | ✓ | 資産の名称・ラベル |
+| `--auth-id` | ✓ | 割り当て先メンバーの auth_id（アクティブなメンバーのみ可） |
+| `--storage-location` | — | 保管場所（省略可） |
+| `--operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+**出力例:**
+```
+Added asset id=1 to table 'pc_assets'.
+```
+
+---
+
+### `asset update`
+
+既存の資産レコードのフィールドを更新します。
+
+```
+uv run asset-manager asset update \
+  --table TABLE_NAME \
+  --asset-id INT \
+  [--asset-name TEXT] \
+  [--storage-location TEXT] \
+  [--operator TEXT]
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--table` | ✓ | 対象の資産テーブル名 |
+| `--asset-id` | ✓ | 更新対象レコードの ID（整数） |
+| `--asset-name` | — | 新しい資産名 |
+| `--storage-location` | — | 新しい保管場所 |
+| `--operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+> `--asset-name` と `--storage-location` のどちらも指定しない場合はエラーになります。
+
+**出力例:**
+```
+Updated asset id=1 in table 'pc_assets'.
+```
+
+---
+
+### `asset delete`
+
+資産レコードをソフトデリート（論理削除）します。
+
+```
+uv run asset-manager asset delete \
+  --table TABLE_NAME \
+  --asset-id INT \
+  [--operator TEXT]
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--table` | ✓ | 対象の資産テーブル名 |
+| `--asset-id` | ✓ | 削除対象レコードの ID（整数） |
+| `--operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+**出力例:**
+```
+Deleted asset id=1 from table 'pc_assets'.
+```
+
+---
+
+### `asset list`
+
+資産テーブルのレコードを一覧表示します。
+
+```
+uv run asset-manager asset list --table TABLE_NAME [--include-deleted]
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--table` | ✓ | 一覧表示する資産テーブル名 |
+| `--include-deleted` | — | ソフトデリート済みレコードも含めて表示する（フラグ） |
+
+**出力例:**
+```
+------------------------------------------------------------
+  id                  : 1
+  asset_name          : ThinkPad X1 Carbon
+  auth_id             : tanaka.taro
+  storage_location    : 3F-棚A
+  created_at          : 2026-03-28 09:00:00+00:00
+  updated_at          : 2026-03-28 09:00:00+00:00
+  deleted_at          : None
+```
+
+---
+
+### `asset history`
+
+資産レコードの変更履歴を新しい順に表示します。
+
+```
+uv run asset-manager asset history --table TABLE_NAME --asset-id INT
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--table` | ✓ | 対象の資産テーブル名 |
+| `--asset-id` | ✓ | 履歴を確認するレコードの ID（整数） |
+
+**出力例:**
+```
+[2026-03-28 10:30:00+00:00] storage_location: '3F-棚A' -> '2F-棚B'  (by yamada.hanako)
+[2026-03-28 09:00:00+00:00] asset_name: None -> 'ThinkPad X1 Carbon'  (by system)
+```
+
+---
+
+## 使用例（資産管理）
+
+### シナリオ: PC 資産の管理フロー
+
+```bash
+# 1. PC 管理用の資産テーブルを作成する
+uv run asset-manager asset create-table \
+  --name pc_assets \
+  --description 'PC・ノートパソコン管理台帳' \
+  --operator yamada.hanako
+# => Created asset table 'pc_assets' (schema_version=1).
+
+# 2. メンバーに PC を割り当てる
+uv run asset-manager asset add \
+  --table pc_assets \
+  --asset-name 'ThinkPad X1 Carbon' \
+  --auth-id tanaka.taro \
+  --storage-location '3F-棚A' \
+  --operator yamada.hanako
+# => Added asset id=1 to table 'pc_assets'.
+
+# 3. 資産一覧を確認する
+uv run asset-manager asset list --table pc_assets
+# => （レコードが1件表示される）
+
+# 4. 保管場所を変更する
+uv run asset-manager asset update \
+  --table pc_assets \
+  --asset-id 1 \
+  --storage-location '2F-棚B' \
+  --operator yamada.hanako
+# => Updated asset id=1 in table 'pc_assets'.
+
+# 5. 資産を廃棄（ソフトデリート）する
+uv run asset-manager asset delete \
+  --table pc_assets \
+  --asset-id 1 \
+  --operator yamada.hanako
+# => Deleted asset id=1 from table 'pc_assets'.
+
+# 6. 削除済みを含めて一覧を確認する
+uv run asset-manager asset list --table pc_assets --include-deleted
+
+# 7. 変更履歴を確認する
+uv run asset-manager asset history --table pc_assets --asset-id 1
+```
+
+---
+
+## 業務ルール（資産管理）
+
+### メンバー削除制約
+
+アクティブな資産（`deleted_at` が NULL）が 1 件以上紐付いているメンバーはソフトデリートできません。  
+事前にすべての資産をソフトデリートするか、別のメンバーへ割り当てを変更してください。
+
+```
+Error: Member 'tanaka.taro' cannot be deleted: has active assets in table 'pc_assets'.
+```
+
+### auth_id の参照制約
+
+`asset add` の `--auth-id` には、**アクティブなメンバー**（`deleted_at` が NULL）の auth_id のみ指定できます。  
+存在しない・または削除済みの auth_id を指定するとエラーになります。
+
+```
+Error: Active member with auth_id='tanaka.taro' not found.
+```
+
+### テーブル名バリデーション
+
+テーブル名は正規表現 `^[a-z][a-z0-9_]{0,54}$` で検証されます。  
+条件を満たさない場合は `ValidationError` となりコマンドは実行されません。
+
+### 予約テーブル名
+
+以下のテーブル名はシステムが使用しており、資産テーブルとして作成できません。
+
+`groups` / `positions` / `members` / `member_history` / `asset_table_metadata` / `asset_history`
+
+### ソフトデリートのみ
+
+`asset delete` は常に論理削除（`deleted_at` タイムスタンプの設定）です。物理削除はできません。  
+削除済みレコードを表示するには `asset list --include-deleted` を使用してください。
+
+---
+
+## メタテーブル
+
+### asset_table_metadata
+
+登録済みの資産テーブルをすべて管理するシステムテーブルです。
+
+| カラム | 型 | 説明 |
+|---|---|---|
+| `id` | INTEGER (PK) | 自動採番の主キー |
+| `table_name` | VARCHAR (UNIQUE) | 資産テーブルの名前 |
+| `description` | VARCHAR (NULL 可) | テーブルの説明文 |
+| `schema_version` | INTEGER | スキーマバージョン（現在は常に 1） |
+| `created_at` | DATETIME | テーブル作成日時（UTC） |
+
+`asset create-table` 実行時に自動登録されます。直接編集は行わないでください。
+
+### asset_history
+
+すべての資産テーブルに対するフィールドレベルの変更を一元管理するシステムテーブルです。
+
+| カラム | 型 | 説明 |
+|---|---|---|
+| `id` | INTEGER (PK) | 自動採番の主キー |
+| `table_name` | VARCHAR | 操作対象の資産テーブル名 |
+| `asset_id` | INTEGER | 操作対象レコードの ID |
+| `field_name` | VARCHAR | 変更されたフィールド名 |
+| `old_value` | VARCHAR (NULL 可) | 変更前の値（新規追加時は NULL） |
+| `new_value` | VARCHAR (NULL 可) | 変更後の値（削除時は NULL） |
+| `operated_at` | DATETIME | 操作日時（UTC） |
+| `operator` | VARCHAR | 操作者の auth_id |
+
+`asset add`・`asset update`・`asset delete` の実行時に自動記録されます。  
+`asset history` コマンドでこのテーブルの内容を参照できます。
+
+---
+
+*最終更新: 2026-03-28*
