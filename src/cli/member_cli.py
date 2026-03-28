@@ -78,12 +78,12 @@ def list_members(ctx: click.Context) -> None:
     if not members:
         click.echo("No active members found.")
         return
-    click.echo(f"{'Auth ID':<20} {'Name':<25} {'Email':<35} {'Group':<8} {'Position'}")
-    click.echo("-" * 100)
+    click.echo(f"{'Auth ID':<20} {'Name':<25} {'Email':<35} {'Group':<8} {'Position':<12} {'Supervisor'}")
+    click.echo("-" * 115)
     for m in members:
         click.echo(
             f"{m.auth_id:<20} {m.last_name + ' ' + m.first_name:<25} "
-            f"{m.email:<35} {m.group_id:<8} {m.position_id}"
+            f"{m.email:<35} {m.group_id:<8} {m.position_id:<12} {m.supervisor_auth_id or '(none)'}"
         )
 
 
