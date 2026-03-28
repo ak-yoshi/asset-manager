@@ -61,7 +61,7 @@ class AssetService:
         if not asset_name:
             raise ValidationError("asset_name must not be empty.")
 
-        tbl = AssetMetadataService.reflect_asset_table(engine, table_name)
+        tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
         now = _utcnow()
         result = session.execute(
             tbl.insert().values(
@@ -88,7 +88,7 @@ class AssetService:
     @staticmethod
     def _get_active_asset(session: Session, engine: Engine, table_name: str, asset_id: int) -> dict:
         """Return an active asset row as a mapping or raise NotFoundError."""
-        tbl = AssetMetadataService.reflect_asset_table(engine, table_name)
+        tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
         stmt = select(tbl).where(tbl.c.id == asset_id, tbl.c.deleted_at.is_(None))
         row = session.execute(stmt).mappings().first()
         if row is None:
@@ -120,7 +120,7 @@ class AssetService:
             if member is None:
                 raise NotFoundError(f"Active member with auth_id='{new_auth_id}' not found.")
 
-        tbl = AssetMetadataService.reflect_asset_table(engine, table_name)
+        tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
         changes: dict = {}
         for field, new_value in fields.items():
             old_value = current.get(field)
@@ -150,7 +150,7 @@ class AssetService:
         AssetMetadataService.get_table_metadata(session, table_name)
         AssetService._get_active_asset(session, engine, table_name, asset_id)
 
-        tbl = AssetMetadataService.reflect_asset_table(engine, table_name)
+        tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
         now = _utcnow()
         session.execute(
             tbl.update().where(tbl.c.id == asset_id).values(deleted_at=now, updated_at=now)
@@ -167,7 +167,7 @@ class AssetService:
     ) -> list:
         """Return asset rows, optionally including soft-deleted ones."""
         AssetMetadataService.get_table_metadata(session, table_name)
-        tbl = AssetMetadataService.reflect_asset_table(engine, table_name)
+        tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
         stmt = select(tbl)
         if not include_deleted:
             stmt = stmt.where(tbl.c.deleted_at.is_(None))

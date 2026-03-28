@@ -108,7 +108,8 @@ class AssetMetadataService:
 
     @staticmethod
     def get_table_metadata(session: Session, table_name: str) -> AssetTableMetadata:
-        """Return metadata for one table or raise NotFoundError."""
+        """Return metadata for one table or raise ValidationError/NotFoundError."""
+        AssetMetadataService._validate_table_name(table_name)
         record = (
             session.query(AssetTableMetadata)
             .filter(AssetTableMetadata.table_name == table_name)
@@ -119,8 +120,11 @@ class AssetMetadataService:
         return record
 
     @staticmethod
-    def reflect_asset_table(engine: Engine, table_name: str) -> Table:
-        """Reflect an existing asset table from the database."""
+    def reflect_asset_table(session: Session, engine: Engine, table_name: str) -> Table:
+        """Reflect a registered asset table from the database. Raises ValidationError or NotFoundError."""
+        AssetMetadataService._validate_table_name(table_name)
+        # Ensure it's actually registered (raises NotFoundError if not)
+        AssetMetadataService.get_table_metadata(session, table_name)
         meta = MetaData()
         with engine.connect() as conn:
             meta.reflect(conn, only=[table_name])
@@ -137,7 +141,9 @@ class AssetMetadataService:
         result: dict[str, list] = {}
         for metadata_record in tables:
             try:
-                tbl = AssetMetadataService.reflect_asset_table(engine, metadata_record.table_name)
+                tbl = AssetMetadataService.reflect_asset_table(
+                    session, engine, metadata_record.table_name
+                )
             except NotFoundError:
                 continue
             stmt = select(tbl).where(

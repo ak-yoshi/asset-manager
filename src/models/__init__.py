@@ -8,12 +8,12 @@ from src.models.member_history import MemberHistory
 from src.models.position import Position
 
 __all__ = [
-	"AssetHistory",
-	"AssetTableMetadata",
-	"Base",
-	"TimestampMixin",
-	"Group",
-	"Member",
-	"MemberHistory",
-	"Position",
+    "AssetHistory",
+    "AssetTableMetadata",
+    "Base",
+    "TimestampMixin",
+    "Group",
+    "Member",
+    "MemberHistory",
+    "Position",
 ]

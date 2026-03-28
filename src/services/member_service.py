@@ -1,8 +1,6 @@
 """Business logic for member management."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -258,8 +256,6 @@ class MemberService:
             GroupService.get_by_id(session, group_id)
             changes["group_id"] = (str(member.group_id), str(group_id))
 
-        # Resolve the effective position (may be changing or staying)
-        effective_position_id = group_id if group_id is not None else member.position_id
         new_position: Position | None = None
         if position_id is not None and position_id != member.position_id:
             new_position = PositionService.get_by_id(session, position_id)
