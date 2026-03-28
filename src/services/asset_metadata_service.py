@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, MetaData, String, Table, select, text
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, MetaData, String, Table, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -51,7 +51,7 @@ class AssetMetadataService:
                 nullable=False,
             ),
             Column("storage_location", String(512), nullable=True),
-            Column("identification_number", String(256), nullable=True),
+            Column("identification_number", String(256), nullable=False),
             Column("created_at", DateTime(timezone=True), nullable=False),
             Column("updated_at", DateTime(timezone=True), nullable=False),
             Column("deleted_at", DateTime(timezone=True), nullable=True),
@@ -132,37 +132,6 @@ class AssetMetadataService:
         if table_name not in meta.tables:
             raise NotFoundError(f"Table '{table_name}' does not exist in the database.")
         return meta.tables[table_name]
-
-    @staticmethod
-    def upgrade_table_schema(
-        session: Session, engine: Engine, table_name: str, operator: str = "system"
-    ) -> AssetTableMetadata:
-        """Add the identification_number column to an existing asset table (schema v1 -> v2).
-
-        Safe to call on already-upgraded tables: returns the record unchanged if
-        identification_number already exists.
-        """
-        del operator
-        record = AssetMetadataService.get_table_metadata(session, table_name)
-
-        # Reflect current columns
-        tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
-        existing_columns = {c.key for c in tbl.c}
-
-        if "identification_number" in existing_columns:
-            # Already upgraded - nothing to do
-            return record
-
-        # table_name is already validated by regex in get_table_metadata / _validate_table_name,
-        # so string formatting is safe here (no SQL injection risk).
-        with engine.begin() as conn:
-            conn.execute(
-                text(f"ALTER TABLE {table_name} ADD COLUMN identification_number VARCHAR(256)")
-            )
-
-        record.schema_version = 2
-        session.flush()
-        return record
 
     @staticmethod
     def get_all_active_assets_for_member(

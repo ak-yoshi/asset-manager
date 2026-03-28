@@ -1002,3 +1002,233 @@ Error: Active member with auth_id='tanaka.taro' not found.
 ---
 
 *最終更新: 2026-03-28*
+
+---
+
+## CSV インポート機能
+
+### 概要
+
+`group import`、`position import`、`member import`、`asset import` コマンドを使用すると、CSV ファイルから複数レコードを一括で取り込むことができます。
+
+| コマンド | 対象エンティティ |
+|---|---|
+| `group import --csv PATH` | グループ（部署） |
+| `position import --csv PATH` | 役職 |
+| `member import --csv PATH` | メンバー |
+| `asset import TABLE_NAME --csv PATH` | 資産（指定テーブル） |
+
+**トランザクション:** 1 ファイル全体が単一トランザクションで処理されます。1 行でも失敗した場合、そのファイルのすべての挿入がロールバックされます（全件成功か全件キャンセルの二択）。
+
+**文字コード:** CSV ファイルは UTF-8 エンコーディングで保存してください。
+
+---
+
+### CSV フォーマット仕様
+
+#### グループ CSV
+
+| カラム名 | 必須 | 説明 |
+|---|---|---|
+| `name` | ✓ | グループ名（重複不可） |
+
+**例:**
+```csv
+name
+Engineering
+HR
+Marketing
+```
+
+---
+
+#### 役職 CSV
+
+| カラム名 | 必須 | 説明 |
+|---|---|---|
+| `name` | ✓ | 役職名（重複不可） |
+| `is_admin` | ✓ | 管理職フラグ（`true` / `false`） |
+
+**例:**
+```csv
+name,is_admin
+Staff,false
+Manager,true
+Director,true
+```
+
+---
+
+#### メンバー CSV
+
+| カラム名 | 必須 | 説明 |
+|---|---|---|
+| `auth_id` | ✓ | 統合認証 ID（システム全体で一意） |
+| `last_name` | ✓ | 姓 |
+| `first_name` | ✓ | 名 |
+| `email` | ✓ | メールアドレス（アクティブメンバー間で一意） |
+| `group_id` | ✓ | 所属グループの ID（整数） |
+| `position_id` | ✓ | 役職の ID（整数） |
+| `supervisor` | — | 上長の auth_id（非管理職の場合は必須、空欄で None） |
+| `operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+> `supervisor` が空欄の場合は上長なし（管理職向け）として扱われます。
+
+**例:**
+```csv
+auth_id,last_name,first_name,email,group_id,position_id,supervisor,operator
+tanaka.taro,田中,太郎,tanaka@example.com,1,2,yamada.hanako,admin
+yamada.hanako,山田,花子,yamada@example.com,1,1,,admin
+```
+
+---
+
+#### 資産 CSV
+
+対象テーブルは `asset import` コマンドの引数で指定します。テーブルは事前に `asset create-table` で作成しておく必要があります。
+
+| カラム名 | 必須 | 説明 |
+|---|---|---|
+| `asset_name` | ✓ | 資産の名称・ラベル |
+| `auth_id` | ✓ | 割り当て先メンバーの auth_id（アクティブなメンバーのみ可） |
+| `storage_location` | — | 保管場所（省略可） |
+| `identification_number` | — | 管理番号・シリアル番号など（省略可） |
+
+**例:**
+```csv
+asset_name,auth_id
+ThinkPad-X1,tanaka.taro
+iPhone15,yamada.hanako
+```
+
+---
+
+### コマンドリファレンス — import
+
+#### `group import`
+
+```
+uv run asset-manager group import --csv PATH [--operator OPERATOR]
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--csv` | ✓ | インポートする CSV ファイルのパス |
+| `--operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+---
+
+#### `position import`
+
+```
+uv run asset-manager position import --csv PATH [--operator OPERATOR]
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--csv` | ✓ | インポートする CSV ファイルのパス |
+| `--operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+---
+
+#### `member import`
+
+```
+uv run asset-manager member import --csv PATH [--operator OPERATOR]
+```
+
+| オプション | 必須 | 説明 |
+|---|---|---|
+| `--csv` | ✓ | インポートする CSV ファイルのパス |
+| `--operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+---
+
+#### `asset import`
+
+```
+uv run asset-manager asset import TABLE_NAME --csv PATH [--operator OPERATOR]
+```
+
+| 引数・オプション | 必須 | 説明 |
+|---|---|---|
+| `TABLE_NAME` | ✓ | 取り込み先の資産テーブル名（事前に `asset create-table` で作成が必要） |
+| `--csv` | ✓ | インポートする CSV ファイルのパス |
+| `--operator` | — | 操作者の auth_id（監査ログ用。省略時は `system`） |
+
+---
+
+### エラー出力
+
+#### 必須カラムの欠落
+
+CSV ファイルに必須カラムが含まれていない場合、インポートを開始せずにバリデーションエラーを表示します。
+
+```
+CSV validation error:
+Missing required columns:
+- email
+- group_id
+```
+
+#### 行レベルのエラー
+
+特定の行の処理に失敗した場合、対象行番号とエラー理由を表示してロールバックします。
+
+```
+Import failed at row 5:
+Reason: Duplicate email address
+```
+
+#### 存在しない資産テーブル
+
+`asset import` で指定したテーブルが未作成の場合はエラーになります。  
+事前に `asset create-table` でテーブルを作成してください。
+
+```
+Asset table 'pc_assets' does not exist.
+```
+
+#### 成功時の出力
+
+```
+Import completed.
+Total rows: 120
+Inserted: 120
+Failed: 0
+```
+
+---
+
+### 使用例（CSV インポート）
+
+```bash
+# グループを一括取り込みする
+uv run asset-manager group import --csv data/groups.csv
+
+# 役職を一括取り込みする
+uv run asset-manager position import --csv data/positions.csv
+
+# メンバーを一括取り込みする（操作者指定）
+uv run asset-manager member import --csv data/members.csv --operator admin
+
+# PC資産を一括取り込みする（事前に pc_assets テーブルの作成が必要）
+uv run asset-manager asset import pc_assets --csv data/pc_assets.csv --operator admin
+```
+
+---
+
+### 業務ルール（CSV インポート）
+
+| ルール | 内容 |
+|---|---|
+| トランザクション | 1 ファイル = 1 トランザクション。1 行でも失敗した場合は全ロールバック |
+| 文字コード | UTF-8 エンコーディングのみサポート |
+| ヘッダー行 | 1 行目はヘッダー行として処理される。必須カラムが揃っていない場合はインポート不可 |
+| 空欄フィールド | `member` の `supervisor`・`operator` カラムは空欄で `None` として扱われる |
+| 既存レコードとの重複 | 通常の登録と同じ重複チェックが適用される（auth_id・氏名・メールアドレスの一意性） |
+| 上長制約 | メンバー CSV でも通常登録と同じ上長制約が適用される（非管理職は `supervisor` 必須） |
+
+---
+
+*最終更新: 2026-03-28*

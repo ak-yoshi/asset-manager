@@ -1,8 +1,11 @@
 """CLI commands for group management."""
+from pathlib import Path
+
 import click
 from sqlalchemy.orm import Session
 
-from src.services.exceptions import AssetManagerError
+from src.services.csv_import_service import CsvImportService
+from src.services.exceptions import AssetManagerError, HeaderValidationError, NotFoundError, RowImportError
 from src.services.group_service import GroupService
 
 
@@ -68,3 +71,43 @@ def delete_group(ctx: click.Context, group_id: int) -> None:
     except (AssetManagerError, ValueError) as exc:
         click.echo(f"Error: {exc}", err=True)
         ctx.exit(1)
+
+
+@group_cli.command("import")
+@click.option(
+    "--csv",
+    "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file.",
+)
+@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.option("--overwrite/--append", default=False, help="Overwrite existing records (default: append mode, error on conflict).")
+@click.pass_context
+def import_groups(ctx: click.Context, csv_path: Path, operator: str, overwrite: bool) -> None:
+    """Import groups from a CSV file."""
+    from src.services.csv_import_service import ImportMode
+    session: Session = ctx.obj["session"]
+    mode = ImportMode.OVERWRITE if overwrite else ImportMode.APPEND
+    try:
+        result = CsvImportService.import_groups(session, csv_path, mode=mode)
+    except HeaderValidationError as exc:
+        click.echo("CSV validation error:", err=True)
+        click.echo("Missing required columns:", err=True)
+        for col in exc.missing:
+            click.echo(f"- {col}", err=True)
+        ctx.exit(1)
+        return
+    except RowImportError as exc:
+        click.echo(f"Import failed at row {exc.row_number}:", err=True)
+        click.echo(f"Reason: {exc.reason}", err=True)
+        ctx.exit(1)
+        return
+    click.echo("Import completed.")
+    click.echo(f"Total rows: {result.total}")
+    click.echo(f"Inserted: {result.inserted}")
+    if result.updated:
+        click.echo(f"Updated: {result.updated}")
+    if result.skipped:
+        click.echo(f"Skipped: {result.skipped}")
+    click.echo(f"Failed: {result.failed}")

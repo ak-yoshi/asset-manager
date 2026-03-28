@@ -43,8 +43,8 @@ class AssetService:
         table_name: str,
         asset_name: str,
         auth_id: str,
+        identification_number: str,
         storage_location: str | None = None,
-        identification_number: str | None = None,
         operator: str = "system",
     ) -> int:
         """Insert a new asset record and return its id."""
@@ -61,6 +61,8 @@ class AssetService:
         asset_name = asset_name.strip()
         if not asset_name:
             raise ValidationError("asset_name must not be empty.")
+        if not identification_number or not identification_number.strip():
+            raise ValidationError("identification_number must not be empty.")
 
         tbl = AssetMetadataService.reflect_asset_table(session, engine, table_name)
         now = _utcnow()
@@ -72,13 +74,7 @@ class AssetService:
             "updated_at": now,
             "deleted_at": None,
         }
-        if identification_number is not None:
-            if "identification_number" not in {c.key for c in tbl.c}:
-                raise ValidationError(
-                    f"Table '{table_name}' does not have an identification_number column. "
-                    "Run 'asset upgrade-table' first."
-                )
-            insert_vals["identification_number"] = identification_number
+        insert_vals["identification_number"] = identification_number
 
         result = session.execute(tbl.insert().values(**insert_vals))
         session.flush()
@@ -88,9 +84,8 @@ class AssetService:
             ("asset_name", asset_name),
             ("auth_id", auth_id),
             ("storage_location", storage_location),
+            ("identification_number", identification_number),
         ]
-        if identification_number is not None:
-            history_fields.append(("identification_number", identification_number))
         for field, value in history_fields:
             AssetService._record_history(session, table_name, asset_id, field, None, value, operator)
 

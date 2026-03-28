@@ -23,3 +23,24 @@ class ReferenceError(AssetManagerError):
 
 class SupervisorConstraintError(AssetManagerError):
     """Raised when the supervisor_auth_id rule is violated."""
+
+
+class CsvImportError(AssetManagerError):
+    """Base for CSV import errors."""
+
+
+class HeaderValidationError(CsvImportError):
+    """Raised when required CSV columns are missing."""
+
+    def __init__(self, missing: list[str]) -> None:
+        self.missing = missing
+        super().__init__(f"Missing required columns: {missing}")
+
+
+class RowImportError(CsvImportError):
+    """Raised when a specific CSV row fails to import."""
+
+    def __init__(self, row_number: int, reason: str) -> None:
+        self.row_number = row_number
+        self.reason = reason
+        super().__init__(f"Row {row_number}: {reason}")

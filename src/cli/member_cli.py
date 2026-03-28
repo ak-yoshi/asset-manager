@@ -1,8 +1,11 @@
 """CLI commands for member management."""
+from pathlib import Path
+
 import click
 from sqlalchemy.orm import Session
 
-from src.services.exceptions import AssetManagerError
+from src.services.csv_import_service import CsvImportService
+from src.services.exceptions import AssetManagerError, HeaderValidationError, RowImportError
 from src.services.history_service import HistoryService
 from src.services.member_service import MemberService, _UNSET
 
@@ -75,12 +78,12 @@ def list_members(ctx: click.Context) -> None:
     if not members:
         click.echo("No active members found.")
         return
-    click.echo(f"{'Auth ID':<20} {'Name':<25} {'Email':<35} {'Group':<8} {'Position'}")
-    click.echo("-" * 100)
+    click.echo(f"{'Auth ID':<20} {'Name':<25} {'Email':<35} {'Group':<8} {'Position':<12} {'Supervisor'}")
+    click.echo("-" * 115)
     for m in members:
         click.echo(
             f"{m.auth_id:<20} {m.last_name + ' ' + m.first_name:<25} "
-            f"{m.email:<35} {m.group_id:<8} {m.position_id}"
+            f"{m.email:<35} {m.group_id:<8} {m.position_id:<12} {m.supervisor_auth_id or '(none)'}"
         )
 
 
@@ -191,3 +194,52 @@ def member_history(ctx: click.Context, auth_id: str) -> None:
             f"{str(e.changed_at):<35} {e.field_name:<25} "
             f"{str(e.old_value or ''):<30} {str(e.new_value or ''):<30} {e.changed_by}"
         )
+
+
+@member_cli.command("import")
+@click.option(
+    "--csv",
+    "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file.",
+)
+@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.option(
+    "--overwrite/--append",
+    default=False,
+    help="Overwrite existing records (default: append mode, error on conflict).",
+)
+@click.pass_context
+def import_members(ctx: click.Context, csv_path: Path, operator: str, overwrite: bool) -> None:
+    """Import members from a CSV file.
+
+    Supports group/position resolution by name (group, position columns) or by ID
+    (group_id, position_id columns). Supervisor is auto-assigned from the single
+    admin member in the same group when not explicitly specified.
+    """
+    from src.services.csv_import_service import ImportMode
+    session: Session = ctx.obj["session"]
+    mode = ImportMode.OVERWRITE if overwrite else ImportMode.APPEND
+    try:
+        result = CsvImportService.import_members(session, csv_path, operator=operator, mode=mode)
+    except HeaderValidationError as exc:
+        click.echo("CSV validation error:", err=True)
+        click.echo("Missing required columns:", err=True)
+        for col in exc.missing:
+            click.echo(f"- {col}", err=True)
+        ctx.exit(1)
+        return
+    except RowImportError as exc:
+        click.echo(f"Import failed at row {exc.row_number}:", err=True)
+        click.echo(f"Reason: {exc.reason}", err=True)
+        ctx.exit(1)
+        return
+    click.echo("Import completed.")
+    click.echo(f"Total rows: {result.total}")
+    click.echo(f"Inserted: {result.inserted}")
+    if result.updated:
+        click.echo(f"Updated: {result.updated}")
+    if result.skipped:
+        click.echo(f"Skipped: {result.skipped}")
+    click.echo(f"Failed: {result.failed}")

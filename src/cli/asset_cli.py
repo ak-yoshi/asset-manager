@@ -1,13 +1,16 @@
 """CLI commands for asset management."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import click
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from src.services.csv_import_service import CsvImportService
 from src.services.asset_metadata_service import AssetMetadataService
 from src.services.asset_service import AssetService
-from src.services.exceptions import AssetManagerError
+from src.services.exceptions import AssetManagerError, HeaderValidationError, NotFoundError, RowImportError
 
 
 @click.group("asset")
@@ -41,7 +44,7 @@ def create_table(ctx: click.Context, name: str, description: str | None, operato
 @click.option("--storage-location", default=None, help="Storage location.")
 @click.option(
     "--identification-number",
-    default=None,
+    required=True,
     help="Identification number (alphanumeric and special characters allowed).",
 )
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
@@ -52,7 +55,7 @@ def add_asset(
     asset_name: str,
     auth_id: str,
     storage_location: str | None,
-    identification_number: str | None,
+    identification_number: str,
     operator: str,
 ) -> None:
     """Add a new asset record to an asset table."""
@@ -113,24 +116,6 @@ def update_asset(
     try:
         AssetService.update(session, engine, table_name=table, asset_id=asset_id, operator=operator, **fields)
         click.echo(f"Updated asset id={asset_id} in table '{table}'.")
-    except (AssetManagerError, ValueError) as exc:
-        click.echo(f"Error: {exc}", err=True)
-        ctx.exit(1)
-
-
-@asset_cli.command("upgrade-table")
-@click.option("--name", required=True, help="Asset table name to upgrade.")
-@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
-@click.pass_context
-def upgrade_table(ctx: click.Context, name: str, operator: str) -> None:
-    """Add the identification_number column to an existing asset table (schema v1 -> v2)."""
-    session: Session = ctx.obj["session"]
-    engine: Engine = ctx.obj["engine"]
-    try:
-        record = AssetMetadataService.upgrade_table_schema(session, engine, name, operator=operator)
-        click.echo(
-            f"Asset table '{record.table_name}' upgraded to schema_version={record.schema_version}."
-        )
     except (AssetManagerError, ValueError) as exc:
         click.echo(f"Error: {exc}", err=True)
         ctx.exit(1)
@@ -197,3 +182,49 @@ def asset_history_cmd(ctx: click.Context, table: str, asset_id: int) -> None:
             f"[{entry.operated_at}] {entry.field_name}: "
             f"{entry.old_value!r} -> {entry.new_value!r}  (by {entry.operator})"
         )
+
+
+@asset_cli.command("import")
+@click.argument("table_name")
+@click.option(
+    "--csv",
+    "csv_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Path to CSV file.",
+)
+@click.option("--operator", default="system", help="Operator auth ID (for audit log).")
+@click.option("--overwrite/--append", default=False, help="Overwrite existing records (default: append mode, error on conflict).")
+@click.pass_context
+def import_assets(ctx: click.Context, table_name: str, csv_path: Path, operator: str, overwrite: bool) -> None:
+    """Import assets from a CSV file into TABLE_NAME."""
+    from src.services.csv_import_service import ImportMode
+    session: Session = ctx.obj["session"]
+    engine: Engine = ctx.obj["engine"]
+    mode = ImportMode.OVERWRITE if overwrite else ImportMode.APPEND
+    try:
+        result = CsvImportService.import_assets(session, engine, table_name, csv_path, operator=operator, mode=mode)
+    except NotFoundError:
+        click.echo(f"Asset table '{table_name}' does not exist.", err=True)
+        ctx.exit(1)
+        return
+    except HeaderValidationError as exc:
+        click.echo("CSV validation error:", err=True)
+        click.echo("Missing required columns:", err=True)
+        for col in exc.missing:
+            click.echo(f"- {col}", err=True)
+        ctx.exit(1)
+        return
+    except RowImportError as exc:
+        click.echo(f"Import failed at row {exc.row_number}:", err=True)
+        click.echo(f"Reason: {exc.reason}", err=True)
+        ctx.exit(1)
+        return
+    click.echo("Import completed.")
+    click.echo(f"Total rows: {result.total}")
+    click.echo(f"Inserted: {result.inserted}")
+    if result.updated:
+        click.echo(f"Updated: {result.updated}")
+    if result.skipped:
+        click.echo(f"Skipped: {result.skipped}")
+    click.echo(f"Failed: {result.failed}")
