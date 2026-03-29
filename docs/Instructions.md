@@ -22,6 +22,7 @@
 8. [業務ルール](#業務ルール)
 9. [データベース情報](#データベース情報)
 10. [今後の拡張予定](#今後の拡張予定)
+11. [Web GUI](#web-gui)
 
 ---
 
@@ -1302,3 +1303,165 @@ uv run asset-manager asset import pc_assets --csv data/pc_assets.csv --operator 
 ---
 
 *最終更新: 2026-03-28*
+
+---
+
+## Web GUI
+
+Asset Manager には、ブラウザから操作できる Web GUI が搭載されています。  
+CLI と同じサービス層・データベースを共有しており、グループ・役職・メンバー・資産の CRUD 操作をブラウザ上で行えます。
+
+---
+
+### 前提条件
+
+| 要件 | 内容 |
+|---|---|
+| Python | 3.12 以上 |
+| パッケージマネージャー | [uv](https://github.com/astral-sh/uv) |
+| ブラウザ | 最新の Chrome / Firefox / Edge（Bootstrap 5 はベンダー同梱済みのためオフライン動作可） |
+
+---
+
+### 環境変数の設定
+
+`deploy/env.example` を参考に環境変数を設定します。  
+本番環境では `deploy/.env` ファイルを作成して管理することを推奨します。
+
+```bash
+cp deploy/env.example deploy/.env
+# deploy/.env を編集する
+```
+
+| 変数名 | 必須 | デフォルト値 | 説明 |
+|---|---|---|---|
+| `SECRET_KEY` | ✓ | なし | セッション署名に使用する強力なランダム文字列 |
+| `DB_PATH` | — | `data/app.db` | SQLite データベースファイルのパス |
+| `AUTH_PROVIDER` | — | `dummy` | 認証プロバイダー（`dummy` / `ldap` / `sso`） |
+
+`SECRET_KEY` はデフォルト値がないため、必ず設定してください。生成例:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+---
+
+### インストール
+
+```bash
+cd /home/yoshi/work/asset-manager
+uv sync
+```
+
+---
+
+### 開発サーバーの起動
+
+```bash
+cd /home/yoshi/work/asset-manager
+export SECRET_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
+export AUTH_PROVIDER=dummy
+export DB_PATH=data/app.db
+uvicorn web_app:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+ブラウザで http://localhost:8000 を開きます。
+
+> **注意:** SQLite の WAL モード制約により、`--workers 1` を必ず指定してください。複数ワーカーでの起動はサポートされていません。
+
+---
+
+### ログイン
+
+`/login` ページで Auth ID を入力してログインします。
+
+| `AUTH_PROVIDER` の値 | 動作 |
+|---|---|
+| `dummy`（開発用） | 空でない任意の Auth ID を受け付ける（パスワード不要） |
+| `ldap` | LDAP 認証（将来実装予定） |
+| `sso` | SSO 認証（将来実装予定） |
+
+---
+
+### 機能一覧
+
+| タブ | 機能 |
+|---|---|
+| **Members** | メンバーの一覧・追加・編集・削除。グループ・役職のドロップダウン選択、上長のオートコンプリート対応 |
+| **Groups** | グループの一覧・追加・編集・削除 |
+| **Positions** | 役職の一覧・追加・編集・削除（管理職フラグ対応） |
+| **資産タブ（動的）** | 登録されている資産テーブルごとにタブが自動生成される。各タブで資産の追加・編集・削除が可能 |
+
+---
+
+### 本番環境へのデプロイ
+
+#### systemd サービス
+
+```bash
+# サービスファイルをコピーしてカスタマイズする
+sudo cp deploy/asset-manager-web.service /etc/systemd/system/
+
+# /opt/asset-manager/deploy/.env を作成し、本番用の SECRET_KEY を設定する
+
+sudo systemctl daemon-reload
+sudo systemctl enable asset-manager-web
+sudo systemctl start asset-manager-web
+```
+
+サービスの状態確認:
+
+```bash
+sudo systemctl status asset-manager-web
+```
+
+#### Nginx リバースプロキシ
+
+```bash
+sudo cp deploy/nginx.conf /etc/nginx/sites-available/asset-manager
+sudo ln -s /etc/nginx/sites-available/asset-manager /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+---
+
+### Web テストの実行
+
+```bash
+pytest tests/web/ -v
+```
+
+---
+
+### アーキテクチャ概要
+
+```
+Browser
+   ↓
+Web GUI (Jinja2 templates + JS)
+   ↓
+REST API (FastAPI routes in src/api/)
+   ↓
+Service Layer (src/services/)
+   ↓
+ORM (SQLAlchemy)
+   ↓
+SQLite (data/app.db)
+```
+
+| コンポーネント | 役割 |
+|---|---|
+| `web_app.py` | FastAPI エントリーポイント |
+| `src/api/routes/` | REST エンドポイント（メンバー・グループ・役職・資産・認証） |
+| `src/api/schemas/` | Pydantic リクエスト / レスポンスモデル |
+| `src/api/dependencies.py` | DB セッション・認証・CSRF 依存関係 |
+| `src/auth/` | AuthProvider 抽象化（dummy / ldap / sso） |
+| `src/permissions/` | PermissionService（将来のロールベースアクセス制御向けスタブ） |
+| `src/web/templates/` | Jinja2 HTML テンプレート |
+| `src/web/static/` | CSS・JavaScript（Bootstrap 5 ベンダー同梱） |
+| `deploy/` | systemd ユニットファイルおよび Nginx 設定 |
+
+---
+
+*最終更新: 2026-03-29*
