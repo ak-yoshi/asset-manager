@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Login - Asset Manager{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center mt-5">
+  <div class="col-md-4">
+    <div class="card shadow-sm">
+      <div class="card-header bg-dark text-white">
+        <h5 class="mb-0">Asset Manager Login</h5>
+      </div>
+      <div class="card-body">
+        {% if error %}
+        <div class="alert alert-danger" role="alert">
+          Invalid credentials. Please try again.
+        </div>
+        {% endif %}
+        <form method="POST" action="/auth/login">
+          <input type="hidden" name="__csrf_token__" value="{{ csrf_token }}">
+          <div class="mb-3">
+            <label for="auth_id" class="form-label">Auth ID</label>
+            <input type="text" class="form-control" id="auth_id" name="auth_id"
+                   autocomplete="username" autofocus required>
+          </div>
+          <button type="submit" class="btn btn-primary w-100">Login</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
