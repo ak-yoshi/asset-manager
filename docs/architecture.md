@@ -1609,3 +1609,492 @@ Summary table:
 | **Trailing/leading whitespace in cells** | All string fields passed through `.strip()` before reaching service methods |
 | **Asset table not registered** | `AssetMetadataService.get_table_metadata()` raises `NotFoundError` before CSV is opened; CLI prints error and exits 1 |
 | **Row number in error messages** | 1-based data-row number (first data row = row 1; header is row 0 internally) — matches operators' spreadsheet mental model |
+
+---
+
+## 15. Backup / Restore Feature (v4)
+
+> Branch: `feature/backup-restore-cli`
+> Extension date: 2026-03-28
+> Stack addition: Python stdlib `sqlite3` module only — no new runtime dependencies
+
+---
+
+### 15.1 Overview
+
+Adds two CLI commands under a `backup` group:
+
+```
+asset-manager backup create OUTPUT_PATH
+asset-manager backup restore BACKUP_FILE
+```
+
+`backup create` produces a byte-for-byte consistent snapshot of the live
+SQLite database using the `sqlite3.Connection.backup()` API, which is
+WAL-aware: it checkpoints all pending WAL frames before copying, producing
+a complete and consistent file even while the DB is open.
+
+`backup restore` validates the target file, renames the current database as
+a rollback safety net, overwrites it with the backup via `sqlite3.Connection.backup()`,
+and re-initialises the SQLAlchemy engine and session pool.
+
+**Design principles:**
+
+| Principle | Decision |
+|-----------|----------|
+| WAL safety | `sqlite3.Connection.backup()` bridges WAL frames; never `shutil.copy` |
+| Layered responsibility | CLI handles user interaction and confirmation; service handles all sqlite3 operations |
+| Rollback protection | Current DB is renamed to `.tmp` before restore; auto-restored on failure |
+| No new models or migrations | Backup/restore is a file-level operation; no schema changes |
+| stdlib only | `sqlite3` is part of CPython — zero new dependencies |
+
+---
+
+### 15.2 New Exception: `BackupError`
+
+**File:** `src/services/exceptions.py`
+
+```python
+class BackupError(AssetManagerError):
+    """Raised when a backup or restore operation fails."""
+```
+
+One line appended to the existing exceptions module.
+`BackupError` inherits from `AssetManagerError` so the CLI's standard
+`except (AssetManagerError, ValueError)` catch block handles it uniformly.
+
+---
+
+### 15.3 New Service: `BackupService`
+
+**File:** `src/services/backup_service.py`
+
+```python
+import sqlite3
+from pathlib import Path
+
+from src.services.exceptions import BackupError
+
+_SQLITE_HEADER: bytes = b"SQLite format 3\x00"
+
+
+class BackupService:
+    """File-level backup and restore using sqlite3.Connection.backup()."""
+
+    @staticmethod
+    def create_backup(db_path: Path, output_path: Path) -> None:
+        """
+        Copy the live SQLite database at db_path to output_path.
+
+        Responsibilities:
+        - Auto-create output_path.parent (mkdir -p equivalent).
+        - Open source connection with sqlite3.connect(str(db_path)).
+        - Open destination connection with sqlite3.connect(str(output_path)).
+        - Call src.backup(dst) — checkpoints WAL before copy; WAL-safe.
+        - Close both connections in a finally block.
+
+        Preconditions (CLI must verify before calling):
+        - db_path exists; if not, CLI exits with "Database file not found."
+        - If output_path already exists, CLI has confirmed overwrite.
+
+        Raises BackupError wrapping any sqlite3.Error or OSError.
+        Does NOT commit any SQLAlchemy transaction.
+        """
+
+    @staticmethod
+    def restore_backup(db_path: Path, backup_path: Path) -> None:
+        """
+        Restore backup_path into db_path.
+
+        Responsibilities:
+        1. Validate backup_path: verify it exists and is readable
+           (raise BackupError if stat() fails due to permissions).
+        2. Validate SQLite header: read first 16 bytes; check == b'SQLite format 3\\x00'
+           (raise BackupError("Not a valid SQLite file.") if mismatch).
+        3. Compute rollback path: tmp = db_path.with_name(db_path.name + ".tmp").
+           If tmp already exists (orphan from previous failed restore): remove it.
+        4. Rename db_path → tmp (rollback safety net).
+           If db_path does not exist: skip rename (restore into fresh path).
+        5. Attempt restore:
+               src = sqlite3.connect(str(backup_path))
+               dst = sqlite3.connect(str(db_path))
+               src.backup(dst)
+               dst.close(); src.close()
+        6. On success: tmp.unlink(missing_ok=True).
+        7. On failure (any exception in step 5):
+               a. Close dst and src (ignore secondary errors).
+               b. db_path.unlink(missing_ok=True)  — remove partial restore file.
+               c. Attempt: tmp.rename(db_path)      — auto-rollback from safety copy.
+               d. If rollback succeeds:
+                      raise BackupError("Restore failed: <original>. "
+                                        "Original database has been restored.")
+               e. If rollback also fails:
+                      raise BackupError("Restore failed: <original>. "
+                                        "ROLLBACK ALSO FAILED: <rollback_reason>. "
+                                        "Manual recovery required from: <tmp>")
+
+        Preconditions (CLI must ensure before calling):
+        - All SQLAlchemy connections to db_path are closed (session.close() + engine.dispose()).
+
+        Raises BackupError for all failure modes (validation, IO, sqlite3).
+        """
+```
+
+**Why `sqlite3.Connection.backup()`, not `shutil.copy`:**
+
+| Alternative | Problem |
+|-------------|---------|
+| `shutil.copy` | Copies raw bytes; may capture mid-write state if WAL is in use; backup could be inconsistent for large or busy databases |
+| Manual WAL checkpoint + `shutil.copy` | Requires two-step coordination; checkpoint can fail or be rolled back; not atomic |
+| `sqlite3.Connection.backup()` | Internally issues `BEGIN IMMEDIATE` on src, reads pages in order, handles WAL checkpoint; only method that guarantees consistency without closing the database |
+
+**Note on WAL sidecar files during restore:**
+After `engine.dispose()`, all SQLAlchemy connections are closed. SQLite performs
+an automatic checkpoint on last-connection-close in WAL mode, shrinking
+`app.db-wal` to zero. The subsequent `backup()` from backup_path to db_path
+creates a fresh WAL-mode file at db_path. Any pre-existing `app.db-wal` and
+`app.db-shm` at the original path are no longer valid after the restore; the
+new engine opened via `create_engine_for()` re-establishes WAL mode cleanly
+via the `PRAGMA journal_mode=WAL` connect event.
+
+---
+
+### 15.4 `db_path` Extraction from Engine
+
+Inside every `backup_cli` command, `db_path` is extracted from the SQLAlchemy
+engine URL available in `ctx.obj`:
+
+```python
+engine = ctx.obj["engine"]
+db_path = Path(engine.url.database)
+```
+
+`engine.url.database` returns the database path as a string exactly as supplied
+to `create_engine()`. For `sqlite:///data/app.db` this is `"data/app.db"`;
+for `sqlite:////absolute/path/app.db` this is `"/absolute/path/app.db"`.
+Wrapping in `Path()` normalises it for OS-level operations.
+
+**Edge case — in-memory databases:** If `engine.url.database` is `":memory:"`,
+`Path(":memory:")` is a valid (non-existent) path, and the `db_path.exists()`
+check in `create_backup_cmd` correctly catches this case, emitting
+`"Database file not found."` and exiting 1.
+
+---
+
+### 15.5 New CLI: `backup_cli`
+
+**File:** `src/cli/backup_cli.py`
+
+Follows the existing Click pattern:
+- `@click.group("backup")` → `backup_cli`
+- Sub-commands use `@click.pass_context`; extract `engine` and `session` from `ctx.obj`
+- Error handling: `except (AssetManagerError, ValueError) as exc` → `click.echo(f"Error: {exc}", err=True)` → `ctx.exit(1)`
+
+```python
+"""CLI commands for database backup and restore."""
+from pathlib import Path
+
+import click
+
+from src.db.session import create_engine_for, init_db
+from src.services.backup_service import BackupService
+from src.services.exceptions import AssetManagerError
+
+
+@click.group("backup")
+def backup_cli() -> None:
+    """Backup and restore the database."""
+
+
+@backup_cli.command("create")
+@click.argument("output_path", type=click.Path(dir_okay=False, path_type=Path))
+@click.pass_context
+def create_backup_cmd(ctx: click.Context, output_path: Path) -> None:
+    """Create a backup of the current database to OUTPUT_PATH."""
+    engine = ctx.obj["engine"]
+    db_path = Path(engine.url.database)
+
+    if not db_path.exists():
+        click.echo("Database file not found.", err=True)
+        ctx.exit(1)
+        return
+
+    if output_path.exists():
+        click.confirm("Backup file already exists.\nOverwrite?", default=False, abort=True)
+
+    try:
+        BackupService.create_backup(db_path, output_path)
+        click.echo(f"Backup completed successfully.\nOutput: {output_path}")
+    except (AssetManagerError, ValueError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        ctx.exit(1)
+
+
+@backup_cli.command("restore")
+@click.argument("backup_file", type=click.Path(dir_okay=False, path_type=Path))
+@click.pass_context
+def restore_backup_cmd(ctx: click.Context, backup_file: Path) -> None:
+    """Restore the database from BACKUP_FILE."""
+    engine = ctx.obj["engine"]
+    session = ctx.obj["session"]
+    db_path = Path(engine.url.database)
+
+    click.confirm(
+        "WARNING:\nCurrent database will be overwritten.\nContinue?",
+        default=False,
+        abort=True,
+    )
+
+    # Release all SA connections before file-level operations
+    session.close()
+    engine.dispose()
+
+    try:
+        BackupService.restore_backup(db_path, backup_file)
+    except (AssetManagerError, ValueError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        ctx.exit(1)
+        return
+
+    # Re-initialise engine + global _SessionFactory
+    new_engine = create_engine_for(db_path)
+    init_db(new_engine)
+    ctx.obj["engine"] = new_engine
+    # ctx.obj["session"] retains the closed old session; main.py's cleanup
+    # callback will call commit() on an empty transaction (no-op) then close() (no-op).
+
+    click.echo("Restore completed successfully.\nDatabase restarted.")
+```
+
+**Why `backup_file` argument does not use `exists=True`:**
+
+The file-existence check is delegated to `BackupService.restore_backup()` so that
+the exact error path (`BackupError`) is consistent with all other failure modes
+(unreadable, invalid header). Using Click's `exists=True` would raise
+`click.BadParameter` with a different message style before the service is called.
+
+---
+
+### 15.6 Session Re-initialisation After Restore
+
+The post-restore state management involves three layers:
+
+```
+CLI Layer (restore_backup_cmd)
+────────────────────────────────────────────────────────────────────
+  1. session.close()
+       → SA session releases DB connection back to pool.
+         Status: session object still valid (reusable), no pending tx.
+  2. engine.dispose()
+       → SA pool drains all connections; SQLite checkpoints WAL on last close.
+         Status: old engine still alive as Python object; further connections
+         from it would succeed (no-op dispose) but would re-open the file.
+  3. BackupService.restore_backup(db_path, backup_file)
+       → db file at original path is now the restored database.
+  4. new_engine = create_engine_for(db_path)
+       → fresh Engine; WAL + FK pragmas registered via connect event.
+  5. init_db(new_engine)
+       → global _SessionFactory reset to new engine; Base.metadata.create_all()
+         is a no-op (all tables already exist in restored DB).
+  6. ctx.obj["engine"] = new_engine
+       → downstream code in same process uses restored engine.
+
+main.py cleanup callback (ctx.call_on_close)
+────────────────────────────────────────────────────────────────────
+  At CLI exit, cleanup() calls session_cm.__exit__(None, None, None):
+    - session.commit() on closed session → empty transaction → no-op
+    - session.close()                    → already closed → no-op
+  No exception is raised; cleanup exits cleanly.
+
+Why the old session is safe to leave in ctx.obj["session"]:
+  The restore command is always a terminal CLI operation.
+  No subsequent sub-command accesses ctx.obj["session"] after restore returns.
+  If the architecture ever changes to allow chained commands, ctx.obj["session"]
+  must be replaced with a fresh session from the new engine (see Open Questions §16).
+```
+
+---
+
+### 15.7 Rollback Protection Flow
+
+```
+BackupService.restore_backup(db_path, backup_path)
+══════════════════════════════════════════════════════════════════
+
+Step 1  —  Validate backup_path
+  ├─ backup_path.stat()
+  │      PermissionError?  → raise BackupError("Cannot read backup file: <reason>")
+  ├─ Read first 16 bytes
+  │      header != b'SQLite format 3\x00'?
+  │        → raise BackupError("Not a valid SQLite file.")
+  └─ Continue
+
+Step 2  —  Prepare rollback safety net
+  tmp = db_path.with_name(db_path.name + ".tmp")
+  ├─ tmp.exists()?  → tmp.unlink()   [orphan from previous failed restore]
+  ├─ db_path.exists()?
+  │     Yes → db_path.rename(tmp)    [safety copy]
+  │     No  → skip rename; flag: has_tmp = False
+  └─ Continue
+
+Step 3  —  Restore
+  src = sqlite3.connect(str(backup_path))
+  dst = sqlite3.connect(str(db_path))
+  ┌─ try:
+  │    src.backup(dst)               [checkpoint backup WAL, copy all pages]
+  │    dst.close(); src.close()
+  │    tmp.unlink(missing_ok=True)   [discard safety copy]
+  │    return                        [success]
+  └─ except Exception as original_exc:
+       a. Close dst, src (ignore errors)
+       b. db_path.unlink(missing_ok=True)   [remove partial restore file]
+       c. try: tmp.rename(db_path)          [auto-rollback]
+          ├─ success:
+          │    raise BackupError(
+          │      f"Restore failed: {original_exc}. "
+          │      "Original database has been restored."
+          │    )
+          └─ except OSError as rollback_exc:
+               raise BackupError(
+                 f"Restore failed: {original_exc}. "
+                 f"ROLLBACK ALSO FAILED: {rollback_exc}. "
+                 f"Manual recovery required from: {tmp}"
+               )
+```
+
+**Atomicity note:** SQLite's `backup()` is not atomic at the OS level. If the
+process is killed mid-copy, `db_path` will be a partial file. The `.tmp` rename
+in step 2 ensures the original DB is never lost; an operator can detect the
+partial file (it will fail the SQLite header check) and manually restore from `.tmp`.
+
+---
+
+### 15.8 `main.py` Change
+
+**Single line** added after the existing `cli.add_command(asset_cli)`:
+
+```python
+from src.cli.backup_cli import backup_cli   # ONE new import
+
+cli.add_command(backup_cli)                  # ONE new registration
+```
+
+No other change to `main.py`.
+
+---
+
+### 15.9 Module Breakdown Additions (v4)
+
+New rows to add to §5:
+
+| Module | File | Status | Responsibility |
+|--------|------|--------|----------------|
+| Backup service | `src/services/backup_service.py` | **new** | `create_backup()` and `restore_backup()` using `sqlite3` stdlib; sole layer that touches `sqlite3` directly |
+| Backup CLI | `src/cli/backup_cli.py` | **new** | Click group `backup` with `create` and `restore` sub-commands; handles user confirmation and session/engine lifecycle around restore |
+| Exceptions | `src/services/exceptions.py` | **modify** | Add `BackupError(AssetManagerError)` |
+| Entry point | `main.py` | **modify** | Import and register `backup_cli` |
+
+---
+
+### 15.10 Directory Structure Additions (v4)
+
+```
+└── src/
+    ├── services/
+    │   ├── exceptions.py          # MODIFIED: add BackupError
+    │   └── backup_service.py      # NEW
+    └── cli/
+        └── backup_cli.py          # NEW
+```
+
+---
+
+### 15.11 Non-Functional Requirements Additions (v4)
+
+| Concern | Requirement | Approach |
+|---------|------------|----------|
+| **Reliability** | Backup consistency under WAL | `sqlite3.Connection.backup()` checkpoints WAL before copying; never `shutil.copy` |
+| **Reliability** | Restore rollback safety | Current DB renamed to `.tmp` before restore; auto-reverted on failure |
+| **Reliability** | No partial-state corruption | `session.close()` + `engine.dispose()` before file operations; WAL checkpoint drains on last close |
+| **Security** | No path traversal | `OUTPUT_PATH` / `BACKUP_FILE` are user-supplied `click.Path` arguments validated by Click; no `eval()`, `exec()`, or shell interpolation |
+| **Security** | SQLite header validation | `restore_backup()` checks `b'SQLite format 3\x00'` before touching the live DB; rejects non-SQLite or truncated files |
+| **Operability** | Overwrite prompt | `backup create` prompts before overwriting; default is No |
+| **Operability** | Restore confirmation | `backup restore` shows explicit destructive-action warning; default is No |
+
+---
+
+### 15.12 Risks and Mitigations Additions (v4)
+
+| Risk | Likelihood | Impact | Mitigation |
+|------|-----------|--------|------------|
+| Process killed mid-restore leaves partial `db_path` | Low | High | `.tmp` copy survives; operator can detect partial file via header check and rename manually |
+| `.tmp` safety copy not removed after failed restore AND rollback fails | Very Low | High | `BackupError` message explicitly states the `.tmp` path for manual recovery |
+| Backup of an empty / freshly-created DB before any migration | Low | Low | `sqlite3.Connection.backup()` copies the empty-but-valid DB faithfully; restore is safe |
+| `engine.url.database` returns a relative path; restore CLI run from different CWD | Low | Medium | Operator should always run `asset-manager` from a consistent working directory; `--db` absolute path avoids this entirely |
+| WAL sidecar files (`app.db-wal`, `app.db-shm`) orphaned after restore | Low | Low | `create_engine_for(new_engine)` re-establishes WAL mode on first connect; SQLite handles stale sidecars gracefully |
+| `.tmp` file from previous failed restore exists when new restore runs | Low | Low | `BackupService.restore_backup()` removes orphan `.tmp` before step 2 |
+
+---
+
+### 15.13 Edge Cases (v4)
+
+| Case | Handling |
+|------|----------|
+| `db_path` does not exist (`backup create`) | CLI checks before calling service; emits `"Database file not found."` → exit 1 |
+| `output_path` already exists | CLI prompts `"Backup file already exists.\nOverwrite? [y/N]"` → abort on No |
+| `output_path` parent directory does not exist | `BackupService.create_backup()` calls `output_path.parent.mkdir(parents=True, exist_ok=True)` before opening destination |
+| `backup_file` does not exist (`backup restore`) | `BackupService.restore_backup()` fails at `backup_path.stat()` → raises `BackupError("Cannot read backup file: ...")` |
+| `backup_file` is not readable (permission denied) | Same: `backup_path.stat()` raises `PermissionError` → caught → `BackupError` |
+| `backup_file` is not a valid SQLite file | Header bytes check fails → `BackupError("Not a valid SQLite file.")` |
+| `backup_file` is a valid SQLite file for a different schema | `restore_backup()` copies successfully; schema mismatch will surface when CLI commands run queries post-restore. Not detected at restore time. |
+| `backup_file` is a truncated file (< 16 bytes) | Header read returns fewer than 16 bytes; comparison fails → `BackupError("Not a valid SQLite file.")` |
+| `db_path` is an in-memory database (`":memory:"`) | `Path(":memory:")` is non-existent on disk; `db_path.exists()` → False → CLI exits 1 with `"Database file not found."` |
+| Restore of `.tmp` roll-back copy fails (disk full / permission) | `BackupError` message includes `tmp` path so operator can recover manually |
+| Operator presses N at overwrite prompt | `click.Abort` is raised; Click prints `"Aborted!"` and exits 1 — no backup written |
+| Operator presses N at restore warning | Same: `click.Abort` → `"Aborted!"` → exit 1 — no restore attempted |
+| `sqlite3.connect(str(db_path))` raises during `create_backup` | Caught → `BackupError("Backup failed: ...")` |
+| Output directory is read-only | `mkdir()` or `sqlite3.connect(str(output_path))` raises `OSError` → caught → `BackupError` |
+
+---
+
+### 15.14 Alternatives Considered (v4)
+
+#### A. `shutil.copy` for backup
+Copies raw bytes without WAL awareness. If WAL frames are pending at copy time,
+the copied file may be structurally incomplete. Rejected in favour of the
+`sqlite3.Connection.backup()` API which was designed precisely for this use case.
+
+#### B. `VACUUM INTO 'output.db'` SQL statement
+`VACUUM INTO` produces a defragmented, compacted copy in one SQL statement.
+Not chosen because (1) it requires executing raw SQL via the connection, (2) it
+fails on in-memory databases, (3) it rebuilds the entire DB — slower on large
+databases. `Connection.backup()` is the canonical SQLite online-backup API.
+
+#### C. OS-level file copy after `PRAGMA wal_checkpoint(FULL)`
+Feasible but fragile: checkpoint does not guarantee no new WAL writes between
+checkpoint and copy; requires holding a shared lock. `Connection.backup()`
+handles locking internally. Rejected.
+
+#### D. Storing backup metadata in a new DB table
+Recording backup history (path, timestamp, size) in the database itself.
+Rejected: backup metadata in the target DB creates a circular dependency
+(backup of the backup record). Out of scope for v4.
+
+#### E. Keeping the `session` open during `engine.dispose()` in restore
+Calling `engine.dispose()` while the session still holds a checked-out
+connection causes the connection to be invalidated on next use.
+The correct order is: `session.close()` → `engine.dispose()` → file operation.
+This order is enforced in the CLI and documented as a precondition for
+`BackupService.restore_backup()`.
+
+---
+
+### 15.15 Open Questions (v4)
+
+| # | Question | Impact |
+|---|----------|--------|
+| Q13 | Should `backup restore` accept an `--operator` option to record the restore event in a separate audit log? Currently no audit trail is written for restore operations. | Low for v4; medium for compliance-sensitive deployments. |
+| Q14 | Should the backup file be verified post-copy by opening it and running `PRAGMA integrity_check`? | Adds ~10ms per backup but gives confidence the output file is not corrupted. Deferred to v5. |
+| Q15 | Should `backup create` support a `--compress` flag (gzip) for long-term storage? | Requires decompression before restore; adds complexity. Deferred. |
+| Q16 | Should `ctx.obj["session"]` be replaced with a fresh session from `new_engine` after restore, in case the architecture ever supports chained commands? | Safe to defer as long as `restore` remains a terminal command. |
+| Q17 | Should the `.tmp` safety copy be preserved beyond the command lifetime (e.g., named with a timestamp) rather than removed on success? Gives operators a rollback window after the CLI exits. | Trade-off: disk space vs. recovery window. Configurable via `--keep-backup` flag in future. |

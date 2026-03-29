@@ -2856,3 +2856,407 @@ T32 requires T30 and can be executed immediately after.
 | R11 | `result.inserted_primary_key[0]` requires the dialect to support `lastrowid`; SQLite supports it | Confirmed safe for SQLite + SQLAlchemy 2.x; no action needed |
 | R12 | `ReferenceError` name shadows Python built-in `ReferenceError` | The domain `ReferenceError` in `src.services.exceptions` already exists and overrides the built-in within the package; import explicitly from `src.services.exceptions` in all service files |
 | R13 | Dynamic tables not tracked by Alembic: if DB is recreated, `asset_table_metadata` rows may reference tables that were not recreated | Document in README: after DB recreation, `create-table` must be re-run for each registered table, or a future migration script must re-create them |
+
+---
+
+## T33 — Add `BackupError` to `src/services/exceptions.py`
+
+**Files:** `src/services/exceptions.py` (modify)
+
+**Depends on:** none — prerequisite for T34 and T35.
+
+**Implement:**
+
+Append the following class at the end of the file, after the existing `RowImportError` class:
+
+```python
+class BackupError(AssetManagerError):
+    """Raised when a backup or restore operation fails."""
+```
+
+No other changes to the file.
+
+**Verify:**
+```python
+from src.services.exceptions import BackupError, AssetManagerError
+assert issubclass(BackupError, AssetManagerError)
+```
+
+---
+
+## T34 — Service: `BackupService`
+
+**Files:** `src/services/backup_service.py` (create)
+
+**Depends on:** T33 (`BackupError` must exist).
+
+**Full file content:**
+
+```python
+"""Backup and restore operations for the SQLite database."""
+import sqlite3
+from pathlib import Path
+
+from src.services.exceptions import BackupError
+
+_SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+class BackupService:
+    @staticmethod
+    def create_backup(db_path: Path, output_path: Path) -> None:
+        """Create a backup of the SQLite DB at db_path to output_path.
+
+        Creates output_path.parent (mkdir -p).
+        Uses sqlite3.Connection.backup() API.
+        Raises BackupError on any failure.
+        """
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with sqlite3.connect(str(db_path)) as src:
+                with sqlite3.connect(str(output_path)) as dst:
+                    src.backup(dst)
+        except Exception as exc:
+            raise BackupError(f"Failed to create backup: {exc}") from exc
+
+    @staticmethod
+    def restore_backup(db_path: Path, backup_path: Path) -> None:
+        """Restore backup_path over db_path.
+
+        Validation:
+          - backup_path must exist and be a regular file.
+          - First 16 bytes must equal the SQLite magic header.
+
+        Safety:
+          - Renames db_path → db_path.with_suffix('.tmp') before writing.
+          - On success: unlinks the .tmp file.
+          - On failure: unlinks partial db_path, renames .tmp back, raises BackupError.
+        """
+        if not backup_path.exists():
+            raise BackupError(f"Backup file not found: {backup_path}")
+        if not backup_path.is_file():
+            raise BackupError(f"Not a regular file: {backup_path}")
+        try:
+            with backup_path.open("rb") as f:
+                header = f.read(16)
+        except OSError as exc:
+            raise BackupError(f"Cannot read backup file: {exc}") from exc
+        if header != _SQLITE_HEADER:
+            raise BackupError(f"Not a valid SQLite database: {backup_path}")
+
+        tmp_path = db_path.with_suffix(".tmp")
+        has_existing = db_path.exists()
+        if has_existing:
+            db_path.rename(tmp_path)
+
+        try:
+            with sqlite3.connect(str(backup_path)) as src:
+                with sqlite3.connect(str(db_path)) as dst:
+                    src.backup(dst)
+        except Exception as exc:
+            try:
+                db_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if has_existing:
+                try:
+                    tmp_path.rename(db_path)
+                except OSError:
+                    pass
+            raise BackupError(f"Failed to restore backup: {exc}") from exc
+
+        if has_existing:
+            tmp_path.unlink()
+```
+
+**Implementation notes:**
+
+- `sqlite3.Connection.backup(dest)` performs an online backup using SQLite's backup API; it is safe to call while WAL mode is active because it copies page-by-page.
+- `db_path.with_suffix(".tmp")` on `data/app.db` produces `data/app.tmp`. On Linux, `Path.rename()` is atomic when source and destination are on the same filesystem.
+- The rollback block uses `missing_ok=True` on `unlink` (Python 3.8+) so a second failure does not mask the original exception.
+- `sqlite3.connect()` does **not** create parent directories. For `create_backup`, `output_path.parent.mkdir(parents=True, exist_ok=True)` handles this. For `restore_backup`, the db_path directory is guaranteed to exist because `create_engine_for` was already called.
+
+**Verify (manual):**
+
+```python
+from pathlib import Path
+from src.services.backup_service import BackupService
+from src.services.exceptions import BackupError
+
+# Happy path — create
+BackupService.create_backup(Path("data/app.db"), Path("backups/test.db"))
+assert Path("backups/test.db").exists()
+
+# Happy path — restore
+BackupService.restore_backup(Path("data/app.db"), Path("backups/test.db"))
+
+# Not found
+try:
+    BackupService.restore_backup(Path("data/app.db"), Path("nope.db"))
+except BackupError as e:
+    assert "not found" in str(e).lower()
+
+# Invalid header
+try:
+    BackupService.restore_backup(Path("data/app.db"), Path("/etc/passwd"))
+except BackupError as e:
+    assert "valid sqlite" in str(e).lower()
+```
+
+---
+
+## T35 — CLI: `backup_cli`
+
+**Files:** `src/cli/backup_cli.py` (create)
+
+**Depends on:** T33 (`BackupError`), T34 (`BackupService`).
+
+**Full file content:**
+
+```python
+"""CLI commands for database backup and restore."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import click
+
+from src.db.session import create_engine_for, get_session, init_db
+from src.services.backup_service import BackupService
+from src.services.exceptions import BackupError
+
+
+@click.group("backup")
+def backup_cli() -> None:
+    """Database backup and restore operations."""
+
+
+@backup_cli.command("create")
+@click.argument("output_path", type=click.Path(dir_okay=False, path_type=Path))
+@click.pass_context
+def backup_create(ctx: click.Context, output_path: Path) -> None:
+    """Create a backup of the current database."""
+    db_path = Path(ctx.obj["engine"].url.database)
+    if not db_path.exists():
+        click.echo(f"Error: Database file not found: {db_path}", err=True)
+        ctx.exit(1)
+    if output_path.exists():
+        click.confirm(f"'{output_path}' already exists. Overwrite?", abort=True)
+    try:
+        BackupService.create_backup(db_path, output_path)
+    except BackupError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        ctx.exit(1)
+    click.echo(f"Backup created: {output_path}")
+
+
+@backup_cli.command("restore")
+@click.argument("backup_file", type=click.Path(dir_okay=False, path_type=Path))
+@click.pass_context
+def backup_restore(ctx: click.Context, backup_file: Path) -> None:
+    """Restore the database from a backup file."""
+    db_path = Path(ctx.obj["engine"].url.database)
+    click.echo(f"WARNING: This will overwrite '{db_path}' with '{backup_file}'.")
+    click.confirm("Are you sure you want to continue?", abort=True)
+
+    # Close all active connections before file-level operations.
+    ctx.obj["session"].close()
+    ctx.obj["engine"].dispose()
+
+    try:
+        BackupService.restore_backup(db_path, backup_file)
+    except BackupError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        ctx.exit(1)
+
+    # Re-initialise engine and session on the restored DB.
+    new_engine = create_engine_for(db_path)
+    init_db(new_engine)
+    new_session_cm = get_session()
+    new_session = new_session_cm.__enter__()
+    ctx.obj["engine"] = new_engine
+    ctx.obj["session"] = new_session
+    ctx.call_on_close(lambda: new_session_cm.__exit__(None, None, None))
+
+    click.echo(f"Database restored from '{backup_file}'.")
+```
+
+**Implementation notes:**
+
+- `ctx.obj["engine"].url.database` returns the filesystem path string embedded in the SQLAlchemy URL (e.g. `data/app.db`); wrapping it in `Path()` normalises it.
+- `session.close()` in SQLAlchemy 2.x resets the session to a clean state without committing or rolling back; it is safe to call before `engine.dispose()`. The original cleanup callback registered in `main.py` will subsequently call `session_cm.__exit__(None, None, None)`, which commits an empty transaction — this is harmless.
+- `engine.dispose()` closes all DBAPI connections in the pool, releasing OS-level file locks on the WAL and SHM files before the rename/replace operation.
+- After a successful restore, a fresh engine and session are constructed and registered via `ctx.call_on_close` so that any further commands in the same process (unlikely in practice) work correctly.
+- `click.confirm(..., abort=True)` raises `click.exceptions.Abort` if the user answers "N"; Click handles `Abort` by printing "Aborted!" and exiting cleanly with code 1.
+
+**Verify:**
+
+```bash
+uv run python -m main backup --help
+# Expected: shows "create" and "restore" subcommands
+
+uv run python -m main backup create --help
+# Expected: shows OUTPUT_PATH argument
+
+uv run python -m main backup restore --help
+# Expected: shows BACKUP_FILE argument
+```
+
+---
+
+## T36 — Register `backup_cli` in `main.py`
+
+**Files:** `main.py` (modify)
+
+**Depends on:** T35 (`backup_cli` must exist).
+
+**Implement:**
+
+1. Add the import alongside the existing CLI imports (keep imports alphabetically grouped with other `src.cli.*` imports):
+
+   ```python
+   from src.cli.backup_cli import backup_cli
+   ```
+
+2. Append the `add_command` call after the existing four commands:
+
+   ```python
+   cli.add_command(backup_cli)
+   ```
+
+The final state of the relevant section of `main.py`:
+
+```python
+from src.cli.asset_cli import asset_cli
+from src.cli.backup_cli import backup_cli
+from src.cli.group_cli import group_cli
+from src.cli.member_cli import member_cli
+from src.cli.position_cli import position_cli
+
+# ... (cli group definition unchanged) ...
+
+cli.add_command(group_cli)
+cli.add_command(position_cli)
+cli.add_command(member_cli)
+cli.add_command(asset_cli)
+cli.add_command(backup_cli)
+```
+
+No other changes to `main.py`.
+
+**Verify:**
+
+```bash
+uv run python -m main --help
+# Expected: "backup" appears in the list of available commands
+
+uv run python -m main backup --help
+# Expected: "Database backup and restore operations."
+#           Groups: create, restore
+```
+
+---
+
+## End-to-End Smoke Test — Backup / Restore (run after T36)
+
+Precondition: `data/app.db` exists with at least one migrated schema (run `uv run alembic upgrade head` if needed).
+
+### Test 1 — Create backup (happy path)
+
+```bash
+uv run python -m main backup create backups/backup_test.db
+```
+
+Expected:
+- `backups/` directory is created.
+- `backups/backup_test.db` is written.
+- Output: `Backup created: backups/backup_test.db`
+- Exit code: 0.
+
+```bash
+file backups/backup_test.db
+# Expected: "SQLite 3.x database"
+```
+
+### Test 2 — Create backup to existing path (overwrite prompt)
+
+```bash
+uv run python -m main backup create backups/backup_test.db
+```
+
+Expected:
+- Prompt: `'backups/backup_test.db' already exists. Overwrite? [y/N]:`
+- Answer **N** → prints `Aborted!`, exits 1, file is unchanged.
+- Answer **Y** → overwrites file, prints success, exits 0.
+
+### Test 3 — Restore backup (happy path)
+
+```bash
+uv run python -m main backup restore backups/backup_test.db
+```
+
+Expected:
+- Output: `WARNING: This will overwrite 'data/app.db' with 'backups/backup_test.db'.`
+- Prompt: `Are you sure you want to continue? [y/N]:`
+- Answer **Y** → `Database restored from 'backups/backup_test.db'.`, exit 0.
+- `data/app.db.tmp` must not exist after a successful restore.
+
+Validate restore fidelity:
+```bash
+uv run python -m main group list
+# Expected: same rows as before the backup was taken.
+```
+
+### Test 4 — Restore non-existent file
+
+```bash
+uv run python -m main backup restore nonexistent.db
+```
+
+Expected:
+- WARNING displayed, user confirms.
+- Output (stderr): `Error: Backup file not found: nonexistent.db`
+- Exit code: 1.
+- `data/app.db` is **unchanged** (the original file was never renamed because the error is raised before the rename step).
+
+### Test 5 — Restore invalid file (bad SQLite header)
+
+```bash
+uv run python -m main backup restore /etc/passwd
+```
+
+Expected:
+- WARNING displayed, user confirms.
+- Output (stderr): `Error: Not a valid SQLite database: /etc/passwd`
+- Exit code: 1.
+- `data/app.db` is **unchanged** (the header check fires before the rename step).
+
+---
+
+## Task Dependency Graph (v3)
+
+```
+T33 (BackupError) ──► T34 (BackupService) ──► T35 (backup_cli) ──► T36 (main.py)
+```
+
+All four tasks are strictly sequential. T33 can begin immediately after the v2 task set is complete.
+
+### Parallelisable task groups (backup feature)
+
+| Group | Tasks | Gate |
+|-------|-------|------|
+| E | T33 | v2 complete (T32) |
+| F | T34 | T33 |
+| G | T35 | T33 + T34 |
+| H | T36 | T35 |
+
+---
+
+## Risk Register (v3)
+
+| # | Risk | Mitigation |
+|---|------|-----------|
+| R14 | WAL (`app.db-wal`) or SHM (`app.db-shm`) files may remain on disk after `engine.dispose()` if SQLite did not checkpoint | Calling `engine.dispose()` closes all DBAPI connections, which triggers a WAL checkpoint. Verify post-restore that `-wal` and `-shm` files are absent; if they remain, they are stale and SQLite will reconcile them on the next open |
+| R15 | `db_path.with_suffix('.tmp')` collides with `.tmp` suffix if the database file has no extension (e.g. `data/appdb`) | The default DB path is always `data/app.db`; document that non-`.db` paths are unsupported for restore. Alternatively check for `tmp_path.exists()` and raise `BackupError` before proceeding |
+| R16 | `sqlite3.connect()` on a WAL-mode DB opened read-only by another process during restore may raise `OperationalError: database is locked` | `engine.dispose()` must be called before restore. If an external process holds a read lock, the `BackupError` message will surface the underlying `OperationalError` detail to the user |
+| R17 | The original cleanup callback in `main.py` tries to commit/close the old session after `backup_restore` has already called `session.close()` | In SQLAlchemy 2.x, `Session.close()` resets to a clean state; the subsequent empty `commit()` from the cleanup callback is a no-op. Confirmed safe |
