@@ -1,6 +1,6 @@
 import secrets
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
@@ -58,6 +58,13 @@ async def login(
 
 @router.post("/auth/logout")
 async def logout(request: Request) -> RedirectResponse:
-    """Clear session and redirect to login."""
+    """Clear session and redirect to login. Validates CSRF token."""
+    # Validate CSRF before clearing session
+    session_token = request.session.get(CSRF_SESSION_KEY, "")
+    form = await request.form()
+    submitted = form.get("__csrf_token__", "")
+    if not session_token or not secrets.compare_digest(session_token, submitted):
+        raise HTTPException(status_code=403, detail="CSRF validation failed")
+
     request.session.clear()
     return RedirectResponse("/login", status_code=303)

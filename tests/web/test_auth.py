@@ -46,6 +46,28 @@ def test_logout_clears_session(client: TestClient):
     assert resp.status_code == 200
 
     # Logout
-    client.post("/auth/logout", follow_redirects=False)
+    logout_csrf = get_login_csrf(client)
+    client.post(
+        "/auth/logout",
+        data={"__csrf_token__": logout_csrf},
+        follow_redirects=False,
+    )
     resp2 = client.get("/ui", follow_redirects=False)
     assert resp2.status_code in (307, 302, 303)
+
+
+def test_logout_csrf_rejected(client: TestClient):
+    """Logout without valid CSRF token should return 403."""
+    csrf = get_login_csrf(client)
+    client.post(
+        "/auth/login",
+        data={"auth_id": "tester", "__csrf_token__": csrf},
+        follow_redirects=False,
+    )
+
+    resp = client.post(
+        "/auth/logout",
+        data={"__csrf_token__": "wrong-token"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 403

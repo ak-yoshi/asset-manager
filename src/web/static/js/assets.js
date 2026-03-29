@@ -29,7 +29,7 @@ async function loadAssetTables() {
       type="button" role="tab">${escapeHtml(tbl.table_name)}</button>`;
     navContainer.appendChild(li);
 
-    // Tab pane
+    // Tab pane (safe HTML is built in buildAssetTabHtml)
     const pane = document.createElement("div");
     pane.className = "tab-pane fade";
     pane.id = `${safeId}-pane`;
@@ -37,14 +37,11 @@ async function loadAssetTables() {
     pane.innerHTML = buildAssetTabHtml(tbl.table_name);
     paneContainer.appendChild(pane);
 
-    // Load data for this table
     loadAssets(tbl.table_name);
-
-    // Also wire up add button
     wireAddAsset(tbl.table_name);
+    wireEditAsset(tbl.table_name);
   }
 
-  // Wire add-table button
   document.getElementById("save-asset-table-btn")?.addEventListener("click", createAssetTable);
 }
 
@@ -100,13 +97,47 @@ function buildAssetTabHtml(tableName) {
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Edit Asset Modal -->
+    <div class="modal fade" id="editAssetModal-${safeTable}" tabindex="-1">
+      <div class="modal-dialog">
+        <div class="modal-content">
+          <div class="modal-header">
+            <h5 class="modal-title">Edit Asset in ${safeTable}</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+          </div>
+          <div class="modal-body">
+            <input type="hidden" id="edit-asset-id-${safeTable}">
+            <input type="text" class="form-control mb-2"
+              id="edit-asset-name-${safeTable}" placeholder="Asset name" required>
+            <select class="form-select mb-2" id="edit-asset-auth-id-${safeTable}" required>
+              <option value="">- Select Member -</option>
+            </select>
+            <input type="text" class="form-control mb-2"
+              id="edit-asset-idnum-${safeTable}" placeholder="Identification number" required>
+            <input type="text" class="form-control mb-2"
+              id="edit-asset-storage-${safeTable}" placeholder="Storage location (optional)">
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+            <button type="button" class="btn btn-primary"
+              id="update-asset-btn-${safeTable}"
+              data-table="${safeTable}">Update</button>
+          </div>
+        </div>
+      </div>
     </div>`;
 }
+
+// Cache of assets per table (for populating edit modal)
+const assetCache = {};
 
 async function loadAssets(tableName) {
   const resp = await apiFetch(`/api/assets/${tableName}`);
   if (!resp.ok) return;
   const assets = await resp.json();
+  assetCache[tableName] = assets;
   const tbody = document.getElementById(`assets-tbody-${tableName}`);
   if (!tbody) return;
   if (assets.length === 0) {
@@ -123,6 +154,8 @@ async function loadAssets(tableName) {
       <td>${escapeHtml(a.identification_number || "")}</td>
       <td>${escapeHtml(a.storage_location || "")}</td>
       <td class="btn-action-group">
+        <button class="btn btn-sm btn-outline-secondary"
+          onclick="openEditAsset('${escapeHtml(tableName)}', ${a.id})">Edit</button>
         <button class="btn btn-sm btn-outline-danger"
           onclick="confirmDelete('Delete this asset?', () => deleteAsset('${escapeHtml(tableName)}', ${a.id}))">
           Delete
@@ -132,13 +165,15 @@ async function loadAssets(tableName) {
     )
     .join("");
 
-  // Populate member selector
-  const memberSel = document.getElementById(`new-asset-auth-id-${tableName}`);
-  if (memberSel) await populateMemberSelector(memberSel);
+  // Populate member selectors
+  const addSel = document.getElementById(`new-asset-auth-id-${tableName}`);
+  const editSel = document.getElementById(`edit-asset-auth-id-${tableName}`);
+  await populateMemberSelector(addSel);
+  await populateMemberSelector(editSel);
 }
 
 async function populateMemberSelector(selectEl) {
-  if (selectEl.options.length > 1) return; // already populated
+  if (!selectEl || selectEl.options.length > 1) return;
   const resp = await apiFetch("/api/members");
   if (!resp.ok) return;
   const members = await resp.json();
@@ -150,8 +185,19 @@ async function populateMemberSelector(selectEl) {
   });
 }
 
+function openEditAsset(tableName, assetId) {
+  const assets = assetCache[tableName] || [];
+  const a = assets.find((x) => x.id === assetId);
+  if (!a) return;
+  document.getElementById(`edit-asset-id-${tableName}`).value = a.id;
+  document.getElementById(`edit-asset-name-${tableName}`).value = a.asset_name || "";
+  document.getElementById(`edit-asset-auth-id-${tableName}`).value = a.auth_id || "";
+  document.getElementById(`edit-asset-idnum-${tableName}`).value = a.identification_number || "";
+  document.getElementById(`edit-asset-storage-${tableName}`).value = a.storage_location || "";
+  new bootstrap.Modal(document.getElementById(`editAssetModal-${tableName}`)).show();
+}
+
 function wireAddAsset(tableName) {
-  // Must wait for DOM to have the modal injected by buildAssetTabHtml
   setTimeout(() => {
     const btn = document.getElementById(`save-asset-btn-${tableName}`);
     if (!btn) return;
@@ -181,6 +227,34 @@ function wireAddAsset(tableName) {
   }, 100);
 }
 
+function wireEditAsset(tableName) {
+  setTimeout(() => {
+    const btn = document.getElementById(`update-asset-btn-${tableName}`);
+    if (!btn) return;
+    btn.addEventListener("click", async () => {
+      const assetId = document.getElementById(`edit-asset-id-${tableName}`)?.value;
+      const body = {
+        asset_name: document.getElementById(`edit-asset-name-${tableName}`)?.value.trim() || undefined,
+        auth_id: document.getElementById(`edit-asset-auth-id-${tableName}`)?.value || undefined,
+        identification_number:
+          document.getElementById(`edit-asset-idnum-${tableName}`)?.value.trim() || undefined,
+        storage_location:
+          document.getElementById(`edit-asset-storage-${tableName}`)?.value.trim() || null,
+      };
+      const resp = await apiFetch(`/api/assets/${tableName}/${assetId}`, { method: "PUT", body });
+      if (resp.ok) {
+        const modalEl = document.getElementById(`editAssetModal-${tableName}`);
+        bootstrap.Modal.getInstance(modalEl)?.hide();
+        showFlash("Asset updated.");
+        loadAssets(tableName);
+      } else {
+        const err = await resp.json();
+        showFlash(err.detail || "Failed to update asset", "danger");
+      }
+    });
+  }, 100);
+}
+
 async function deleteAsset(tableName, assetId) {
   const resp = await apiFetch(`/api/assets/${tableName}/${assetId}`, { method: "DELETE" });
   if (resp.ok || resp.status === 204) {
@@ -201,7 +275,7 @@ async function createAssetTable() {
     body: { table_name: name, description: desc },
   });
   if (resp.ok) {
-    showFlash(`Asset table '${escapeHtml(name)}' created.`);
+    showFlash("Asset table created.");
     loadAssetTables();
   } else {
     const err = await resp.json();
@@ -216,5 +290,5 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/\"/g, "&quot;");
 }

@@ -57,8 +57,18 @@ function showFlash(message, type = "success") {
   const container = document.createElement("div");
   container.className = `alert alert-${type} alert-dismissible fade show`;
   container.setAttribute("role", "alert");
-  container.innerHTML = `${message}
-    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>`;
+
+  // Use textContent via text node to avoid executing untrusted HTML.
+  const msgNode = document.createTextNode(message);
+  container.appendChild(msgNode);
+
+  // Build close button without innerHTML injection.
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn-close";
+  closeBtn.setAttribute("data-bs-dismiss", "alert");
+  container.appendChild(closeBtn);
+
   const content = document.querySelector(".container-fluid");
   if (content && content.firstChild) {
     content.insertBefore(container, content.firstChild);

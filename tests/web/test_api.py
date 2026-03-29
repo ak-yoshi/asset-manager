@@ -181,3 +181,63 @@ def test_reference_constraint_returns_409(authenticated_client):
 
     resp = client.delete(f"/api/groups/{g['id']}", headers={"X-CSRF-Token": csrf})
     assert resp.status_code == 409
+
+
+def test_asset_update(authenticated_client):
+    """PUT /api/assets/{table_name}/{asset_id} updates an asset."""
+    client, csrf = authenticated_client
+
+    tables_resp = client.get("/api/asset-tables")
+    table_names = [t["table_name"] for t in tables_resp.json()]
+    if "laptops" not in table_names:
+        client.post(
+            "/api/asset-tables",
+            json={"table_name": "laptops"},
+            headers={"X-CSRF-Token": csrf},
+        )
+
+    g = client.post(
+        "/api/groups",
+        json={"name": "AssetUpdateGroup"},
+        headers={"X-CSRF-Token": csrf},
+    ).json()
+    p = client.post(
+        "/api/positions",
+        json={"name": "AssetUpdatePos", "is_admin": True},
+        headers={"X-CSRF-Token": csrf},
+    ).json()
+    m = client.post(
+        "/api/members",
+        json={
+            "auth_id": "assetupdateuser",
+            "last_name": "Asset",
+            "first_name": "Update",
+            "email": "assetupdate@example.com",
+            "group_id": g["id"],
+            "position_id": p["id"],
+            "supervisor_auth_id": None,
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    if m.status_code not in (201, 409):
+        assert False, f"Could not create member: {m.json()}"
+
+    create_resp = client.post(
+        "/api/assets/laptops",
+        json={
+            "asset_name": "TestLaptop",
+            "auth_id": "assetupdateuser",
+            "identification_number": "SN-UPDATE-001",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert create_resp.status_code == 201
+    asset_id = create_resp.json()["id"]
+
+    update_resp = client.put(
+        f"/api/assets/laptops/{asset_id}",
+        json={"asset_name": "UpdatedLaptop"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert update_resp.status_code == 200
+    assert update_resp.json()["asset_name"] == "UpdatedLaptop"
