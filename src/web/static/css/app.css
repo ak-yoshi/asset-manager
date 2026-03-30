@@ -1,0 +1,41 @@
+/* Asset Manager - Application Styles */
+
+/* Table layout */
+.table th {
+  white-space: nowrap;
+}
+
+.table td {
+  vertical-align: middle;
+}
+
+/* Inline edit state */
+.form-inline-edit input,
+.form-inline-edit select {
+  min-width: 80px;
+}
+
+/* Flash / alert auto-dismiss */
+.flash-container {
+  position: relative;
+}
+
+/* Compact action buttons */
+.btn-action-group .btn {
+  margin-right: 2px;
+}
+
+/* Ensure tables don't overflow on small screens */
+.table-responsive {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+/* Sticky thead */
+.table-responsive thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background-color: #212529;
+  color: #fff;
+}

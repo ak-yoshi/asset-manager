@@ -2098,3 +2098,1618 @@ This order is enforced in the CLI and documented as a precondition for
 | Q15 | Should `backup create` support a `--compress` flag (gzip) for long-term storage? | Requires decompression before restore; adds complexity. Deferred. |
 | Q16 | Should `ctx.obj["session"]` be replaced with a fresh session from `new_engine` after restore, in case the architecture ever supports chained commands? | Safe to defer as long as `restore` remains a terminal command. |
 | Q17 | Should the `.tmp` safety copy be preserved beyond the command lifetime (e.g., named with a timestamp) rather than removed on success? Gives operators a rollback window after the CLI exits. | Trade-off: disk space vs. recovery window. Configurable via `--keep-backup` flag in future. |
+
+---
+
+## 16. Web GUI Architecture (v5)
+
+> Extension date: 2026-03-29
+> Feature: Browser-based GUI layered over the existing service layer
+> Stack additions: FastAPI · Jinja2 · Starlette SessionMiddleware · uvicorn
+
+---
+
+### 16.1 Overview and Motivation
+
+The v5 GUI layer exposes the existing service layer as an HTTP API (FastAPI)
+and serves a server-rendered HTML interface (Jinja2). The CLI and all
+business logic remain entirely unchanged. The web layer is a thin adapter:
+
+```
+Browser (HTML + vanilla JS)
+        ↓  HTTP / HTTPS
+Nginx (TLS termination, static file serving, reverse proxy)
+        ↓  HTTP on 127.0.0.1:8000
+uvicorn (single worker — SQLite write-safety)
+        ↓  ASGI
+FastAPI application (web_app.py)
+  ├── SessionMiddleware (itsdangerous-backed cookies)
+  ├── API routes (src/api/routes/)   ← JSON, protected by require_login + verify_csrf
+  ├── Web routes (src/web/routes.py) ← Jinja2 HTML, protected by require_login
+  └── Auth routes (src/api/routes/auth.py)
+        ↓  direct Python calls (no HTTP)
+Service Layer (src/services/) — UNCHANGED
+        ↓
+ORM / SQLAlchemy Core — UNCHANGED
+        ↓
+SQLite (data/app.db, WAL mode) — UNCHANGED
+```
+
+**Design principle: zero service-layer bypass.** Every data mutation in the
+GUI goes through the same service methods as the CLI. Routes never call
+SQLAlchemy session or Core directly. The session and engine are obtained via
+FastAPI dependency injection and passed as the first arguments to services.
+
+---
+
+### 16.2 Tech Stack Selection and Justification
+
+| Component | Choice | Rejected alternatives | Rationale |
+|-----------|--------|-----------------------|-----------|
+| Web framework | **FastAPI** | Flask, Django, aiohttp | Pydantic-native validation; clean DI system; supports both sync and async route handlers; minimal boilerplate; OpenAPI generation available for debugging |
+| Templating | **Jinja2** | React, Vue, HTMX | Server-side rendering avoids a JS build pipeline; Jinja2 auto-escapement provides XSS prevention by default; Linux-compatible with no native dependencies |
+| Session / auth | **Starlette `SessionMiddleware`** | JWT cookies, database sessions | `SessionMiddleware` is bundled with Starlette (an existing FastAPI dependency); itsdangerous HMAC signing is secure; no extra tables or external stores needed |
+| CSRF protection | **Synchronizer token (per-session)** | Double-submit cookie, SameSite-only | Double-submit is weaker; SameSite=Lax alone does not protect cross-origin POST; synchronizer token is the OWASP-recommended standard |
+| ASGI server | **uvicorn** | gunicorn, hypercorn | Lightweight; straightforward `--workers` flag; well-documented systemd integration |
+| Frontend JS | **Vanilla ES2020** | jQuery, Alpine.js, HTMX | No build step; no CDN dependency at runtime; ES2020 `async/await` + `fetch` covers all required interaction patterns |
+| CSS | **Self-hosted Bootstrap 5** | Tailwind, custom CSS | Provides business-grade table styles and form components without custom CSS complexity; vendored to avoid CDN calls |
+| Deployment | **systemd + Nginx** | Docker, supervisord | Native Linux service management; Nginx handles TLS and static files without additional orchestration tooling |
+
+**Critical constraint on worker count:** `--workers 1` is **mandatory** for
+uvicorn. SQLite's write locking model means multiple workers each holding their
+own session factories would produce interleaved writes and potential WAL
+conflicts. If horizontal scaling is ever required, PostgreSQL must replace
+SQLite before increasing worker count.
+
+---
+
+### 16.3 New Dependencies (pyproject.toml additions)
+
+```toml
+[project.dependencies]
+# ... existing: sqlalchemy, alembic, pydantic[email], click ...
+"fastapi>=0.115"
+"uvicorn[standard]>=0.29"  # [standard] includes uvloop + httptools on Linux
+"jinja2>=3.1"
+"python-multipart>=0.0.9"  # Required for FastAPI form parsing (login form POST)
+"itsdangerous>=2.2"         # Starlette SessionMiddleware dependency (may already be present)
+```
+
+> `starlette` is a transitive dependency of `fastapi` and does not need to be
+> listed explicitly. `itsdangerous` is a dependency of `starlette[sessions]`.
+
+---
+
+### 16.4 Directory Structure (files to create)
+
+Files marked **NEW** are net-new; **MODIFY** have targeted changes; existing
+files are unchanged.
+
+```
+asset-manager/
+├── web_app.py                              # NEW — FastAPI application entry point
+├── main.py                                 # MODIFY — add 2-line CLI guard so
+│                                           #  `uvicorn web_app:app` doesn't invoke CLI
+├── pyproject.toml                          # MODIFY — add web deps (§16.3)
+│
+├── deploy/                                 # NEW — deployment configuration
+│   ├── asset-manager-web.service           # systemd unit file (§16.13)
+│   ├── nginx.conf                          # Nginx site config (§16.14)
+│   └── env.example                         # Documented env var template
+│
+└── src/
+    ├── api/                                # NEW package
+    │   ├── __init__.py
+    │   ├── dependencies.py                 # get_db, get_engine, require_login,
+    │   │                                   # get_current_user, verify_csrf
+    │   ├── exception_handlers.py           # Domain exception → HTTP status mapping
+    │   ├── routes/
+    │   │   ├── __init__.py
+    │   │   ├── auth.py                     # GET /auth/login
+    │   │   │                               # POST /auth/login
+    │   │   │                               # POST /auth/logout
+    │   │   ├── members.py                  # GET  /api/members
+    │   │   │                               # POST /api/members
+    │   │   │                               # PUT  /api/members/{auth_id}
+    │   │   │                               # DELETE /api/members/{auth_id}
+    │   │   ├── groups.py                   # GET/POST /api/groups
+    │   │   │                               # PUT/DELETE /api/groups/{group_id}
+    │   │   ├── positions.py                # GET/POST /api/positions
+    │   │   │                               # PUT/DELETE /api/positions/{position_id}
+    │   │   └── assets.py                   # GET/POST /api/asset-tables
+    │   │                                   # GET/POST /api/assets/{table_name}
+    │   │                                   # PUT/DELETE /api/assets/{table_name}/{asset_id}
+    │   └── schemas/
+    │       ├── __init__.py
+    │       ├── common.py                   # ErrorResponse, LoginRequest, LoginResponse
+    │       ├── member.py                   # MemberCreate, MemberUpdate, MemberResponse
+    │       ├── group.py                    # GroupCreate, GroupUpdate, GroupResponse
+    │       ├── position.py                 # PositionCreate, PositionUpdate, PositionResponse
+    │       └── asset.py                    # AssetTableCreate, AssetTableResponse,
+    │                                       # AssetCreate, AssetUpdate, AssetResponse
+    │
+    ├── web/                                # NEW package
+    │   ├── __init__.py
+    │   ├── routes.py                       # GET / (redirect), GET /ui (main page)
+    │   ├── templates/
+    │   │   ├── base.html                   # HTML5 shell: nav, csrf meta, flash, blocks
+    │   │   ├── login.html                  # Login card (extends base)
+    │   │   ├── main.html                   # Tab shell (extends base)
+    │   │   └── partials/
+    │   │       ├── members_tab.html        # Inline-edit member table
+    │   │       ├── groups_tab.html         # Inline-edit group table
+    │   │       ├── positions_tab.html      # Inline-edit position table
+    │   │       └── assets_tab.html         # Two-panel: asset tables + records
+    │   ├── static/
+    │   │   ├── css/
+    │   │   │   ├── bootstrap.min.css       # Vendored Bootstrap 5 (no CDN at runtime)
+    │   │   │   └── app.css                 # Application-specific overrides
+    │   │   └── js/
+    │   │       ├── bootstrap.bundle.min.js # Vendored Bootstrap 5 JS
+    │   │       ├── app.js                  # fetchAPI(), showFlash(), initTabs()
+    │   │       ├── table.js                # InlineEditTable class
+    │   │       └── dropdown.js             # FKDropdownCache class
+    │   └── components/
+    │       └── macros.html                 # Jinja2 {% macro %} definitions:
+    │                                       # render_table_row(), render_input_cell(),
+    │                                       # render_select_cell(), pagination_footer()
+    │
+    ├── auth/                               # NEW package
+    │   ├── __init__.py
+    │   ├── auth_service.py                 # AuthService: login(), logout()
+    │   └── providers/
+    │       ├── __init__.py
+    │       ├── base.py                     # ABC AuthProvider
+    │       ├── dummy.py                    # DummyAuthProvider (dev-only)
+    │       ├── ldap_stub.py                # LDAPAuthProvider (stub — raises NotImplementedError)
+    │       └── sso_stub.py                 # SSOAuthProvider (stub — raises NotImplementedError)
+    │
+    └── permissions/                        # NEW package
+        ├── __init__.py
+        ├── policy.py                       # UserContext, PermissionPolicy,
+        │                                   # AllowAllPolicy, AdminWritePolicy
+        └── permission_service.py           # PermissionService.check()
+```
+
+---
+
+### 16.5 Pydantic Schemas
+
+All schemas live under `src/api/schemas/`. Pydantic v2 syntax throughout.
+
+#### 16.5.1 `common.py`
+
+```python
+from pydantic import BaseModel, Field
+
+class ErrorResponse(BaseModel):
+    error: str                    # short machine-readable code, e.g. "not_found"
+    detail: str | None = None     # human-readable explanation
+
+class LoginRequest(BaseModel):
+    auth_id: str  = Field(..., min_length=1, max_length=128)
+    password: str = Field(default="", max_length=256)
+    # password is present for future LDAP/SSO compatibility.
+    # DummyAuthProvider ignores it entirely.
+
+class LoginResponse(BaseModel):
+    auth_id: str
+    message: str = "Login successful."
+```
+
+#### 16.5.2 `member.py`
+
+```python
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+class MemberCreate(BaseModel):
+    auth_id:             str      = Field(..., min_length=1, max_length=128)
+    last_name:           str      = Field(..., min_length=1, max_length=128)
+    first_name:          str      = Field(..., min_length=1, max_length=128)
+    email:               EmailStr
+    group_id:            int
+    position_id:         int
+    supervisor_auth_id:  str | None = Field(default=None, max_length=128)
+    # Business rule: supervisor_auth_id MUST be None when position.is_admin=True,
+    # MUST be set (non-None) when position.is_admin=False.
+    # Validation is enforced by MemberService, not at the schema level.
+
+class MemberUpdate(BaseModel):
+    """
+    All fields are optional. Only fields present in the JSON body are applied.
+    Callers MUST use model_dump(exclude_unset=True) to build the **kwargs
+    passed to MemberService.update().
+
+    Semantics of supervisor_auth_id in this schema:
+      - Field absent from JSON body  → omitted from exclude_unset dump → service keeps existing value
+      - Field present as JSON null   → included as None in dump → service clears supervisor
+      - Field present as JSON string → included as str in dump → service sets new supervisor
+    This maps cleanly to MemberService's _UNSET sentinel pattern.
+    """
+    last_name:           str | None   = Field(default=None, min_length=1, max_length=128)
+    first_name:          str | None   = Field(default=None, min_length=1, max_length=128)
+    email:               EmailStr | None = None
+    group_id:            int | None   = None
+    position_id:         int | None   = None
+    supervisor_auth_id:  str | None   = Field(default=None, max_length=128)
+
+    model_config = ConfigDict(extra="forbid")
+
+class MemberResponse(BaseModel):
+    auth_id:                str
+    last_name:              str
+    first_name:             str
+    email:                  str
+    group_id:               int
+    group_name:             str       # denormalized: prevents extra round-trips in UI
+    position_id:            int
+    position_name:          str       # denormalized
+    is_admin:               bool      # from Position.is_admin — drives supervisor field visibility
+    supervisor_auth_id:     str | None
+    supervisor_display_name: str | None  # "{last_name} {first_name}" — UI display only
+
+    model_config = ConfigDict(from_attributes=False)
+    # Note: MemberResponse is constructed manually by the route from
+    # ORM Member + joined Group + Position. Not directly from an ORM object.
+```
+
+#### 16.5.3 `group.py`
+
+```python
+from pydantic import BaseModel, ConfigDict, Field
+
+class GroupCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=256)
+
+class GroupUpdate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=256)
+
+class GroupResponse(BaseModel):
+    id:   int
+    name: str
+
+    model_config = ConfigDict(from_attributes=True)
+```
+
+#### 16.5.4 `position.py`
+
+```python
+from pydantic import BaseModel, ConfigDict, Field
+
+class PositionCreate(BaseModel):
+    name:     str  = Field(..., min_length=1, max_length=256)
+    is_admin: bool = False
+
+class PositionUpdate(BaseModel):
+    name:     str | None  = Field(default=None, min_length=1, max_length=256)
+    is_admin: bool | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+class PositionResponse(BaseModel):
+    id:       int
+    name:     str
+    is_admin: bool
+
+    model_config = ConfigDict(from_attributes=True)
+```
+
+#### 16.5.5 `asset.py`
+
+```python
+from datetime import datetime
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Any
+
+class AssetTableCreate(BaseModel):
+    table_name:  str        = Field(..., pattern=r"^[a-z][a-z0-9_]{0,54}$")
+    description: str | None = Field(default=None, max_length=1024)
+    # Pattern is intentionally the same regex enforced by AssetMetadataService.
+    # Pydantic validates before the service call, returning HTTP 422 immediately.
+
+class AssetTableResponse(BaseModel):
+    table_name:     str
+    description:    str | None
+    schema_version: int
+    created_at:     datetime
+
+class AssetCreate(BaseModel):
+    asset_name:            str       = Field(..., min_length=1, max_length=256)
+    auth_id:               str       = Field(..., min_length=1, max_length=128)
+    storage_location:      str | None = Field(default=None, max_length=512)
+    identification_number: str | None = None
+    # identification_number is passed as **extra_fields to AssetService.add().
+    # It is silently ignored for tables that do not have this column.
+
+class AssetUpdate(BaseModel):
+    asset_name:            str | None = Field(default=None, min_length=1, max_length=256)
+    auth_id:               str | None = Field(default=None, min_length=1, max_length=128)
+    storage_location:      str | None = None
+    identification_number: str | None = None
+
+    model_config = ConfigDict(extra="forbid")
+
+class AssetResponse(BaseModel):
+    """
+    Covers the mandatory fixed columns of every v2 dynamic asset table.
+    Dynamic tables may have additional columns beyond these; those are returned
+    as additional keys in the JSON response object (the route returns dict, not
+    this model, to accommodate truly dynamic schemas).
+    This class is provided for schema documentation purposes.
+    """
+    id:                    int
+    asset_name:            str
+    auth_id:               str
+    member_display_name:   str | None  # "{last_name} {first_name}" — joined by route
+    storage_location:      str | None
+    identification_number: str | None
+    created_at:            datetime
+    updated_at:            datetime
+    deleted_at:            datetime | None
+
+    # Routes that return asset records use:
+    #   response_model=list[dict[str, Any]]
+    # rather than list[AssetResponse], because dynamic tables may contain columns
+    # outside this fixed set. FastAPI serializes dict naturally.
+```
+
+---
+
+### 16.6 API Endpoint Catalog
+
+All `/api/*` endpoints return `application/json`. All state-mutating endpoints
+require both `require_login` and `verify_csrf` as FastAPI dependencies.
+
+#### Authentication endpoints (`src/api/routes/auth.py`)
+
+| Method | Path | Auth required | CSRF required | Request body | Response | Notes |
+|--------|------|:---:|:---:|--------------|----------|-------|
+| `GET`  | `/auth/login` | ✗ | ✗ | — | HTML (login.html) | Redirects to `/ui` if already logged in |
+| `POST` | `/auth/login` | ✗ | ✗ | `LoginRequest` (form or JSON) | `LoginResponse` or redirect | Sets session cookie on success |
+| `POST` | `/auth/logout` | ✓ | ✓ | — | Redirect to `/auth/login` | Clears session |
+
+> CSRF is not required for `/auth/login` POST because the session (and therefore
+> the CSRF token) does not yet exist at login time.
+
+#### Member endpoints (`src/api/routes/members.py`)
+
+| Method | Path | CSRF | Request body | Success response | Service call |
+|--------|------|:----:|--------------|------------------|--------------|
+| `GET`    | `/api/members`            | ✗ | — | `200 list[MemberResponse]` | `MemberService.list_active(session)` |
+| `GET`    | `/api/members/search`     | ✗ | `?q=<str>` | `200 list[MemberResponse]` | `MemberService.search(session, q)` |
+| `POST`   | `/api/members`            | ✓ | `MemberCreate` | `201 MemberResponse` | `MemberService.create(session, **body, operator=auth_id)` |
+| `PUT`    | `/api/members/{auth_id}`  | ✓ | `MemberUpdate` (partial) | `200 MemberResponse` | `MemberService.update(session, auth_id, operator=auth_id, **body.model_dump(exclude_unset=True))` |
+| `DELETE` | `/api/members/{auth_id}`  | ✓ | — | `204` | `MemberService.soft_delete(session, auth_id, operator=auth_id, engine=engine)` |
+
+The `operator` value passed to service calls is always the **logged-in user's
+`auth_id`** from `require_login`, matching the CLI's `--operator` convention.
+
+#### Group endpoints (`src/api/routes/groups.py`)
+
+| Method | Path | CSRF | Request body | Success response | Service call |
+|--------|------|:----:|--------------|------------------|--------------|
+| `GET`    | `/api/groups`             | ✗ | — | `200 list[GroupResponse]` | `GroupService.list_all(session)` |
+| `POST`   | `/api/groups`             | ✓ | `GroupCreate` | `201 GroupResponse` | `GroupService.create(session, name)` |
+| `PUT`    | `/api/groups/{group_id}`  | ✓ | `GroupUpdate` | `200 GroupResponse` | `GroupService.rename(session, group_id, name)` |
+| `DELETE` | `/api/groups/{group_id}`  | ✓ | — | `204` | `GroupService.delete(session, group_id)` |
+
+#### Position endpoints (`src/api/routes/positions.py`)
+
+| Method | Path | CSRF | Request body | Success response | Service call |
+|--------|------|:----:|--------------|------------------|--------------|
+| `GET`    | `/api/positions`                | ✗ | — | `200 list[PositionResponse]` | `PositionService.list_all(session)` |
+| `POST`   | `/api/positions`                | ✓ | `PositionCreate` | `201 PositionResponse` | `PositionService.create(session, name, is_admin)` |
+| `PUT`    | `/api/positions/{position_id}`  | ✓ | `PositionUpdate` | `200 PositionResponse` | `PositionService.update(session, position_id, **body.model_dump(exclude_unset=True))` |
+| `DELETE` | `/api/positions/{position_id}`  | ✓ | — | `204` | `PositionService.delete(session, position_id)` |
+
+#### Asset endpoints (`src/api/routes/assets.py`)
+
+| Method | Path | CSRF | Request body | Success response | Service call |
+|--------|------|:----:|--------------|------------------|--------------|
+| `GET`    | `/api/asset-tables`                         | ✗ | — | `200 list[AssetTableResponse]` | `AssetMetadataService.list_tables(session)` |
+| `POST`   | `/api/asset-tables`                         | ✓ | `AssetTableCreate` | `201 AssetTableResponse` | `AssetMetadataService.create_asset_table(session, engine, table_name, description, operator=auth_id)` |
+| `GET`    | `/api/assets/{table_name}`                  | ✗ | `?include_deleted=false` | `200 list[dict]` | `AssetService.list_assets(session, engine, table_name, include_deleted)` |
+| `POST`   | `/api/assets/{table_name}`                  | ✓ | `AssetCreate` | `201 dict` | `AssetService.add(session, engine, table_name, **body, operator=auth_id)` |
+| `PUT`    | `/api/assets/{table_name}/{asset_id}`       | ✓ | `AssetUpdate` | `200 dict` | `AssetService.update(session, engine, table_name, asset_id, operator=auth_id, **body.model_dump(exclude_unset=True))` |
+| `DELETE` | `/api/assets/{table_name}/{asset_id}`       | ✓ | — | `204` | `AssetService.soft_delete(session, engine, table_name, asset_id, operator=auth_id)` |
+
+#### Web UI endpoints (`src/web/routes.py`)
+
+| Method | Path | Auth | Response |
+|--------|------|:----:|----------|
+| `GET` | `/` | optional | Redirect to `/ui` (logged in) or `/auth/login` (not logged in) |
+| `GET` | `/ui` | ✓ | HTML: `main.html` with active-tab data server-injected |
+
+---
+
+### 16.7 FastAPI Dependency Injection
+
+**File:** `src/api/dependencies.py`
+
+```python
+from __future__ import annotations
+import secrets
+from typing import Annotated, Generator
+
+from fastapi import Depends, Header, HTTPException, Request
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.permissions.policy import UserContext
+
+
+# ── Engine ─────────────────────────────────────────────────────────────────
+
+def get_engine(request: Request) -> Engine:
+    """
+    Return the SQLAlchemy Engine stored on app.state.
+    Populated by the lifespan handler in web_app.py at startup.
+    """
+    return request.app.state.engine
+
+
+# ── Database session ────────────────────────────────────────────────────────
+
+def get_db(request: Request) -> Generator[Session, None, None]:
+    """
+    Yield a transactional SQLAlchemy Session scoped to the current request.
+
+    Rationale for not reusing get_session() from src.db.session:
+    get_session() relies on the module-level _SessionFactory initialised by
+    init_db(). FastAPI's DI system needs a per-request generator. Using
+    app.state.engine directly avoids coupling to module-level state and
+    makes the session lifetime explicit and request-scoped.
+
+    Commit on clean return; rollback on any exception.
+    """
+    engine: Engine = request.app.state.engine
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    session: Session = factory()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+# ── Authentication ──────────────────────────────────────────────────────────
+
+def require_login(request: Request) -> str:
+    """
+    Extract auth_id from the signed session cookie.
+    Raises HTTP 401 if the session has no auth_id key.
+    Used as a dependency on every protected route.
+    Returns: auth_id (str) of the currently authenticated user.
+    """
+    auth_id: str | None = request.session.get("auth_id")
+    if not auth_id:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return auth_id
+
+
+def get_current_user(
+    request: Request,
+    auth_id: str = Depends(require_login),
+) -> UserContext:
+    """
+    Build a UserContext for the current session user.
+    Roles are stored in the session at login time (populated by AuthService).
+    Falls back to ["user"] if the roles key is absent.
+    """
+    roles: list[str] = request.session.get("roles", ["user"])
+    return UserContext(auth_id=auth_id, roles=roles)
+
+
+# ── CSRF protection ─────────────────────────────────────────────────────────
+
+def verify_csrf(
+    request: Request,
+    x_csrf_token: str | None = Header(default=None),
+) -> None:
+    """
+    Validate the CSRF synchronizer token on all state-mutating requests.
+
+    Protocol:
+    1. AuthService.login() generates a token via secrets.token_hex(32) and
+       stores it in the session under key "csrf_token".
+    2. base.html injects the token into every page via:
+         <meta name="csrf-token" content="{{ request.session.get('csrf_token','') }}">
+    3. app.js reads the meta tag and sends the token as the X-CSRF-Token header
+       on every POST/PUT/DELETE fetch call.
+    4. This dependency validates the header against the session token.
+
+    Raises HTTP 403 if the token is absent, invalid, or not in the session.
+    Applied to all routes in the POST/PUT/DELETE catalog (§16.6) via
+    Depends(verify_csrf) in the router or individual route signatures.
+    """
+    expected: str | None = request.session.get("csrf_token")
+    if not expected or x_csrf_token != expected:
+        raise HTTPException(status_code=403, detail="CSRF token validation failed.")
+
+
+# ── Convenience type aliases (Annotated) ────────────────────────────────────
+
+DBSession    = Annotated[Session, Depends(get_db)]
+CurrentEngine = Annotated[Engine,  Depends(get_engine)]
+CurrentUser  = Annotated[str,     Depends(require_login)]
+CSRFVerified = Annotated[None,    Depends(verify_csrf)]
+```
+
+---
+
+### 16.8 Global Exception Handlers
+
+**File:** `src/api/exception_handlers.py`
+
+Registers FastAPI exception handlers that map domain exceptions to HTTP
+status codes. Registered in `web_app.py` via `app.add_exception_handler()`.
+
+```python
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+from src.services.exceptions import (
+    DuplicateError,
+    NotFoundError,
+    ReferenceError as DomainReferenceError,
+    SupervisorConstraintError,
+    ValidationError as DomainValidationError,
+)
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """Attach all domain-exception handlers to the FastAPI app."""
+
+    @app.exception_handler(DuplicateError)
+    async def _duplicate(_req, exc: DuplicateError):
+        return JSONResponse(
+            status_code=409,
+            content={"error": "conflict", "detail": str(exc)},
+        )
+
+    @app.exception_handler(NotFoundError)
+    async def _not_found(_req, exc: NotFoundError):
+        return JSONResponse(
+            status_code=404,
+            content={"error": "not_found", "detail": str(exc)},
+        )
+
+    @app.exception_handler(DomainValidationError)
+    async def _validation(_req, exc: DomainValidationError):
+        return JSONResponse(
+            status_code=422,
+            content={"error": "validation_error", "detail": str(exc)},
+        )
+
+    @app.exception_handler(DomainReferenceError)
+    async def _reference(_req, exc: DomainReferenceError):
+        return JSONResponse(
+            status_code=409,
+            content={"error": "reference_conflict", "detail": str(exc)},
+        )
+
+    @app.exception_handler(SupervisorConstraintError)
+    async def _supervisor(_req, exc: SupervisorConstraintError):
+        return JSONResponse(
+            status_code=422,
+            content={"error": "supervisor_constraint", "detail": str(exc)},
+        )
+```
+
+---
+
+### 16.9 Auth Provider Design
+
+**Files:** `src/auth/providers/`
+
+```python
+# src/auth/providers/base.py
+from abc import ABC, abstractmethod
+
+class AuthProvider(ABC):
+    """
+    Abstract credential verifier.
+    Implementations MUST be:
+    - Stateless: no mutable instance state between calls.
+    - Non-raising on invalid credentials: return False, never raise.
+    - Exception-raising on infrastructure failure: raise ProviderUnavailableError.
+    """
+
+    @abstractmethod
+    async def authenticate(self, auth_id: str, password: str) -> bool:
+        """
+        Verify auth_id + password pair.
+        Returns True if valid, False if credentials are wrong.
+        Raises ProviderUnavailableError if the backend is unreachable.
+        """
+        ...
+
+
+class ProviderUnavailableError(Exception):
+    """Raised when the auth backend (LDAP, SSO, etc.) cannot be contacted."""
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+# src/auth/providers/dummy.py
+class DummyAuthProvider(AuthProvider):
+    """
+    Development-only provider.
+    Accepts any auth_id whose stripped value is non-empty.
+    Password is ignored entirely.
+
+    MUST NOT be used in production. The active provider is selected by
+    reading the AUTH_PROVIDER environment variable in web_app.py:
+        "dummy" → DummyAuthProvider  (default for development)
+        "ldap"  → LDAPAuthProvider   (not yet implemented)
+        "sso"   → SSOAuthProvider    (not yet implemented)
+    """
+    async def authenticate(self, auth_id: str, password: str) -> bool:
+        return bool(auth_id.strip())
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+# src/auth/providers/ldap_stub.py
+class LDAPAuthProvider(AuthProvider):
+    """
+    LDAP authentication stub. Not implemented in v5.
+    Future implementation needs:
+      - python-ldap (C extension, install via system package manager)
+      - Environment vars: LDAP_URL, LDAP_BASE_DN, LDAP_BIND_DN, LDAP_BIND_PASSWORD
+    """
+    async def authenticate(self, auth_id: str, password: str) -> bool:
+        raise NotImplementedError(
+            "LDAPAuthProvider is not implemented. "
+            "Set AUTH_PROVIDER=dummy for development."
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+# src/auth/providers/sso_stub.py
+class SSOAuthProvider(AuthProvider):
+    """
+    SSO/SAML authentication stub. Not implemented in v5.
+    Future implementation needs a SAML SP library (e.g. python3-saml).
+    """
+    async def authenticate(self, auth_id: str, password: str) -> bool:
+        raise NotImplementedError(
+            "SSOAuthProvider is not implemented. "
+            "Set AUTH_PROVIDER=dummy for development."
+        )
+```
+
+**`src/auth/auth_service.py`**
+
+```python
+import secrets
+from fastapi import Request
+from src.auth.providers.base import AuthProvider
+
+class AuthService:
+    def __init__(self, provider: AuthProvider) -> None:
+        self._provider = provider
+
+    async def login(
+        self,
+        request: Request,
+        auth_id: str,
+        password: str,
+        roles: list[str] | None = None,
+    ) -> bool:
+        """
+        Authenticate using the configured provider.
+        On success:
+          - Store auth_id in session.
+          - Generate and store a fresh CSRF token (secrets.token_hex(32)).
+          - Store roles (default: ["user"]).
+        Returns True on success, False on failure.
+        Does NOT raise on authentication failure.
+        """
+        if not await self._provider.authenticate(auth_id, password):
+            return False
+        request.session["auth_id"]    = auth_id
+        request.session["csrf_token"] = secrets.token_hex(32)
+        request.session["roles"]      = roles or ["user"]
+        return True
+
+    def logout(self, request: Request) -> None:
+        """Clear all session data, invalidating the CSRF token."""
+        request.session.clear()
+```
+
+---
+
+### 16.10 Session Cookie Management
+
+**Middleware:** `starlette.middleware.sessions.SessionMiddleware`
+
+The middleware signs session data (JSON) with HMAC using the `SESSION_SECRET_KEY`
+environment variable and stores the result in a single HTTP cookie.
+
+```python
+# In web_app.py:
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=os.environ["SESSION_SECRET_KEY"],
+    # Generate with: python3 -c "import secrets; print(secrets.token_hex(32))"
+    # Must be 32+ bytes of entropy. Store in /etc/asset-manager/env (chmod 600).
+    session_cookie="assetmgr_session",
+    max_age=28800,       # 8 hours; absolute (not sliding)
+    same_site="lax",     # Prevents CSRF on top-level navigation; AJAX is covered by token
+    https_only=True,     # Set False only for local development (no TLS)
+    # IMPORTANT: when https_only=True, uvicorn must receive X-Forwarded-Proto: https
+    # from Nginx. The proxy_set_header X-Forwarded-Proto $scheme line in nginx.conf handles this.
+)
+```
+
+**Session payload schema:**
+
+```
+{
+  "auth_id":    "u12345",           # str — logged-in user's identity
+  "csrf_token": "a3f8c9...",        # str — 64-hex-char synchronizer token
+  "roles":      ["user"]            # list[str] — "admin" added when position.is_admin
+}
+```
+
+**Security notes:**
+- The cookie is `HttpOnly` (Starlette default): JavaScript cannot read it.
+- `SameSite=Lax` blocks cross-origin form POSTs and most CSRF vectors.
+- The synchronizer token (`X-CSRF-Token` header) provides defense-in-depth beyond `SameSite`.
+- The secret key must never be committed to source control. Rotate it via
+  `EnvironmentFile=` update + `systemctl restart asset-manager-web`.
+- Rotating the key invalidates all active sessions (users must re-login).
+
+---
+
+### 16.11 CSRF Protection
+
+Pattern: **Synchronizer Token** (OWASP recommended).
+
+```
+Login
+  └─► AuthService.login()
+        └─► secrets.token_hex(32) → session["csrf_token"]
+
+Every HTML response
+  └─► base.html
+        └─► <meta name="csrf-token" content="{{ request.session.get('csrf_token','') }}">
+
+Every mutating fetch call (POST/PUT/DELETE)
+  └─► app.js: fetchAPI()
+        └─► headers["X-CSRF-Token"] = document.querySelector('meta[name="csrf-token"]').content
+
+Every mutating API endpoint
+  └─► FastAPI dependency: verify_csrf
+        └─► request.session["csrf_token"] == request.headers["X-CSRF-Token"]
+            ✗ → HTTP 403
+            ✓ → continue
+```
+
+**Why not double-submit cookie?** The session cookie is `HttpOnly`; JavaScript
+cannot read it to build the second submission. Synchronizer token is required.
+
+**Why not per-request token rotation?** Token rotation on every AJAX call
+would require the response to carry the next token, adding complexity. For an
+internal departmental tool, per-session rotation is sufficient.
+
+**Login form POST exclusion:** The login endpoint is excluded from CSRF
+verification because no session exists before authentication. The login form
+authenticates the user; CSRF protection applies to all subsequent authenticated writes.
+
+---
+
+### 16.12 Template Hierarchy
+
+```
+src/web/templates/
+│
+├── base.html
+│     Purpose: HTML5 shell shared by all pages.
+│     Contents:
+│       <!DOCTYPE html>, <html lang="ja">, <head>
+│       <meta charset="utf-8">
+│       <meta name="csrf-token" content="{{ request.session.get('csrf_token','') }}">
+│       <link> to Bootstrap CSS (/static/css/bootstrap.min.css)
+│       <link> to /static/css/app.css
+│       Top navigation bar:
+│         - App name/logo (left)
+│         - Logged-in user auth_id (right)
+│         - Logout button → POST /auth/logout (no-JS fallback form)
+│       {% block flash %} — flash message container (auto-dismiss via JS)
+│       {% block content %} — main content area
+│       <script src="/static/js/bootstrap.bundle.min.js">
+│       <script src="/static/js/app.js" type="module">
+│       <script src="/static/js/table.js" type="module">
+│       <script src="/static/js/dropdown.js" type="module">
+│       {% block extra_scripts %} — page-specific scripts
+│
+├── login.html  (extends base.html)
+│     Purpose: Login form page.
+│     Content block: centered Bootstrap card with:
+│       - <form method="POST" action="/auth/login">
+│       - auth_id: <input type="text" name="auth_id" required>
+│       - password: <input type="password" name="password">
+│         (present for LDAP future-compatibility; DummyAuthProvider ignores it)
+│       - Submit button: "ログイン"
+│       - Error message block (rendered when login fails):
+│         <div class="alert alert-danger">{{ error }}</div>
+│     Note: Login form POSTs with application/x-www-form-urlencoded.
+│           The auth route accepts both form and JSON via python-multipart.
+│
+├── main.html   (extends base.html)
+│     Purpose: Four-tab shell for the main application.
+│     Content block:
+│       Bootstrap tab nav:
+│         <ul class="nav nav-tabs">
+│           <li>Members</li>  <li>Groups</li>  <li>Positions</li>  <li>Assets</li>
+│         </ul>
+│       Tab panes (Bootstrap .tab-pane):
+│         Members pane:   {% include "partials/members_tab.html" %}
+│         Groups pane:    initially empty <div id="groups-pane-content">
+│                         (loaded via AJAX on first tab activation)
+│         Positions pane: initially empty <div id="positions-pane-content">
+│         Assets pane:    {% include "partials/assets_tab.html" %} (empty panels)
+│       Active tab driven by ?tab=<name> query parameter (default: members).
+│       Server injects member list data when tab=members (or default).
+│       Other tabs load data via AJAX on first activation.
+│     Extra scripts block: inline <script> initializing InlineEditTable instances.
+│
+├── partials/members_tab.html
+│     Purpose: Inline-edit table for Members.
+│     Structure:
+│       Search bar: <input id="member-search"> + "Search" button
+│         → calls GET /api/members/search?q=<term>, re-renders table via JS
+│       <table id="members-table" class="table table-bordered table-hover">
+│       Columns:
+│         auth_id         (text, read-only after create — PK)
+│         last_name       (text, editable)
+│         first_name      (text, editable)
+│         email           (email input, editable)
+│         group           (select, options from /api/groups, editable)
+│         position        (select, options from /api/positions, editable)
+│         supervisor      (select, options from /api/members, editable,
+│                          hidden when position.is_admin=true)
+│         Actions         (Edit / Save / Cancel / Delete buttons per row)
+│       Add-Member button: appends blank input row at table bottom
+│     Jinja2 context variables: members (list of MemberResponse dicts)
+│
+├── partials/groups_tab.html
+│     Purpose: Inline-edit table for Groups.
+│     Columns: id (read-only), name (editable), Actions (save/delete).
+│     Add-Group button: blank row with name input.
+│     Delete guard: if HTTP 409 received, display inline error:
+│       "このグループには所属メンバーがいます。削除できません。"
+│
+├── partials/positions_tab.html
+│     Purpose: Inline-edit table for Positions.
+│     Columns: id (read-only), name (editable), is_admin (checkbox, editable), Actions.
+│     Add-Position button: blank row.
+│     Delete guard: same 409 pattern as groups.
+│
+└── partials/assets_tab.html
+      Purpose: Two-panel layout for asset management.
+      Top panel — "Asset Tables" (always visible):
+        <table id="asset-tables-table">
+        Columns: table_name (read-only), description (editable), created_at (read-only), Action.
+        Action column: "View Records" link (loads bottom panel), no delete in v5.
+        "Create Table" button: opens Bootstrap modal with table_name + description inputs.
+          → POST /api/asset-tables on submit.
+      Bottom panel — "Asset Records" (hidden until a table is selected):
+        <div id="asset-records-panel">
+        Header: "Records in: <selected_table_name>"
+        <table id="asset-records-table">
+        Columns: id (read-only), asset_name (text), auth_id/member (select → /api/members),
+                 storage_location (text), identification_number (text), Actions.
+        Add-Asset button + soft-delete per row.
+        Data loaded via: GET /api/assets/{table_name}
+```
+
+---
+
+### 16.13 JavaScript Module Design
+
+#### `src/web/static/js/app.js`
+
+Core utilities shared by all pages. Loaded as `type="module"` in `base.html`.
+
+```javascript
+// Read CSRF token once at module initialisation.
+// safe to call before DOMContentLoaded since <meta> is in <head>.
+const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content ?? '';
+
+/**
+ * Authenticated JSON fetch wrapper.
+ *
+ * - Adds Content-Type: application/json on all requests.
+ * - Adds X-CSRF-Token header on POST / PUT / DELETE / PATCH.
+ * - Resolves with the parsed JSON response body on 2xx.
+ * - Rejects with { status: number, body: object|null } on non-2xx.
+ *
+ * @param {'GET'|'POST'|'PUT'|'DELETE'} method
+ * @param {string} url
+ * @param {object|null} body  - serialized automatically; null for no body.
+ * @returns {Promise<any>}
+ */
+export async function fetchAPI(method, url, body = null) {
+    const mutating = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(method.toUpperCase());
+    const headers  = { 'Content-Type': 'application/json' };
+    if (mutating) headers['X-CSRF-Token'] = CSRF_TOKEN;
+
+    const response = await fetch(url, {
+        method,
+        headers,
+        body: body !== null ? JSON.stringify(body) : undefined,
+        credentials: 'same-origin',  // send session cookie on same-origin requests
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw { status: response.status, body: data };
+    return data;
+}
+
+/**
+ * Display a dismissible Bootstrap alert in #flash-container.
+ *
+ * @param {string} message
+ * @param {'success'|'danger'|'warning'|'info'} type
+ * @param {number} ttl  - milliseconds before auto-dismiss (0 = no auto-dismiss)
+ */
+export function showFlash(message, type = 'success', ttl = 5000) {
+    const container = document.getElementById('flash-container');
+    if (!container) return;
+    const el = document.createElement('div');
+    el.className = `alert alert-${type} alert-dismissible fade show`;
+    el.setAttribute('role', 'alert');
+    el.innerHTML = `${message}<button type="button" class="btn-close" data-bs-dismiss="alert"></button>`;
+    container.appendChild(el);
+    if (ttl > 0) setTimeout(() => el.remove(), ttl);
+}
+
+/**
+ * Initialise Bootstrap tab switching.
+ * Stores active tab name in URL query string (?tab=<name>) for deep-linking.
+ * Triggers a 'tabactivated' custom event on the pane element so table.js can
+ * perform lazy AJAX loading on first activation.
+ */
+export function initTabs() {
+    const params = new URLSearchParams(window.location.search);
+    const activeTab = params.get('tab') ?? 'members';
+
+    document.querySelectorAll('[data-bs-toggle="tab"]').forEach(btn => {
+        btn.addEventListener('shown.bs.tab', e => {
+            const tabName = e.target.dataset.tabName;
+            const url = new URL(window.location);
+            url.searchParams.set('tab', tabName);
+            window.history.replaceState(null, '', url);
+            const pane = document.querySelector(e.target.dataset.bsTarget);
+            pane?.dispatchEvent(new CustomEvent('tabactivated', { detail: { tabName } }));
+        });
+    });
+
+    // Activate stored tab on page load
+    const triggerEl = document.querySelector(`[data-tab-name="${activeTab}"]`);
+    if (triggerEl) bootstrap.Tab.getOrCreateInstance(triggerEl).show();
+}
+```
+
+#### `src/web/static/js/table.js`
+
+Inline-edit table component. Loaded as `type="module"`.
+
+```javascript
+import { fetchAPI, showFlash } from './app.js';
+import { FKDropdownCache }     from './dropdown.js';
+
+const dropdownCache = new FKDropdownCache();
+
+/**
+ * ColumnDef — describes one table column for InlineEditTable.
+ *
+ * {
+ *   key:          string,   // data attribute / JSON key (e.g. "auth_id")
+ *   label:        string,   // header text
+ *   type:         'text' | 'email' | 'number' | 'select' | 'checkbox',
+ *   editable:     boolean,  // false → plain cell in both view and edit modes
+ *   readOnlyOnEdit: boolean,// true for PK fields editable only on create
+ *   optionsUrl?:  string,   // for type='select': URL to fetch {value, label}[] from
+ *   optionValue?: string,   // JSON key used as <option value>  (default: 'id')
+ *   optionLabel?: string,   // JSON key used as <option> text   (default: 'name')
+ *   hidden?:      boolean | ((rowData: object) => boolean),
+ *                           // hide cell conditionally (supervisor when is_admin)
+ * }
+ */
+
+/**
+ * InlineEditTable
+ *
+ * Wraps an existing <table> element to provide Excel-like inline editing.
+ * The caller is responsible for initial population via table.render(data).
+ *
+ * Constructor config:
+ * {
+ *   resourceUrl:  string,         // e.g. '/api/members'
+ *   idField:      string,         // e.g. 'auth_id'
+ *   columns:      ColumnDef[],
+ *   onChanged?:   () => void,     // called after successful save or delete
+ * }
+ */
+export class InlineEditTable {
+    #tableEl; #config; #columns; #resourceUrl; #idField;
+
+    constructor(tableEl, config) {
+        this.#tableEl     = tableEl;
+        this.#config      = config;
+        this.#columns     = config.columns;
+        this.#resourceUrl = config.resourceUrl;
+        this.#idField     = config.idField;
+        this._buildHeader();
+    }
+
+    /** Populate table body from an array of row data objects. */
+    render(rows) {
+        const tbody = this.#tableEl.querySelector('tbody') ?? this._createTbody();
+        tbody.innerHTML = '';
+        rows.forEach(row => tbody.appendChild(this._buildViewRow(row)));
+    }
+
+    /** Build a read-only view row. Double-click puts it in edit mode. */
+    _buildViewRow(data) { /* ... */ }
+
+    /** Replace view row cells with input/select elements. */
+    _enterEditMode(rowEl) { /* ... */ }
+
+    /** Restore view row from rowEl.dataset.original (JSON snapshot). */
+    _cancelEdit(rowEl) { /* ... */ }
+
+    /** Collect inputs, call PUT /{id}, refresh row or show flash error. */
+    async _saveRow(rowEl) {
+        const id      = rowEl.dataset.id;
+        const payload = this._collectInputs(rowEl);
+        try {
+            const updated = await fetchAPI('PUT', `${this.#resourceUrl}/${id}`, payload);
+            rowEl.replaceWith(this._buildViewRow(updated));
+            showFlash('保存しました。', 'success');
+            this.#config.onChanged?.();
+        } catch (err) {
+            showFlash(err.body?.detail ?? '保存に失敗しました。', 'danger');
+        }
+    }
+
+    /** Confirm dialog → DELETE /{id} → remove row or show flash error. */
+    async _deleteRow(rowEl) {
+        if (!confirm('このレコードを削除しますか？')) return;
+        const id = rowEl.dataset.id;
+        try {
+            await fetchAPI('DELETE', `${this.#resourceUrl}/${id}`);
+            rowEl.remove();
+            showFlash('削除しました。', 'success');
+            this.#config.onChanged?.();
+        } catch (err) {
+            showFlash(err.body?.detail ?? '削除に失敗しました。', 'danger', 0);
+        }
+    }
+
+    /** Append a blank editing row at the table bottom for record creation. */
+    _addNewRow() { /* ... */ }
+
+    /** Collect inputs from new row → POST → append rendered row or show error. */
+    async _submitNewRow(newRowEl) {
+        const payload = this._collectInputs(newRowEl, includeAll=true);
+        try {
+            const created = await fetchAPI('POST', this.#resourceUrl, payload);
+            newRowEl.replaceWith(this._buildViewRow(created));
+            showFlash('作成しました。', 'success');
+            this.#config.onChanged?.();
+        } catch (err) {
+            showFlash(err.body?.detail ?? '作成に失敗しました。', 'danger', 0);
+        }
+    }
+
+    // ... private helpers: _buildHeader, _createTbody, _collectInputs
+}
+```
+
+#### `src/web/static/js/dropdown.js`
+
+FK dropdown cache. Loaded as `type="module"`.
+
+```javascript
+import { fetchAPI } from './app.js';
+
+/**
+ * FKDropdownCache
+ *
+ * Lazy-loads and in-memory-caches FK option lists for the page lifetime.
+ * Avoids redundant API calls when multiple rows enter edit mode.
+ *
+ * Usage:
+ *   const cache = new FKDropdownCache();
+ *   await cache.populateSelect(selectEl, '/api/groups', 'id', 'name', currentGroupId);
+ */
+export class FKDropdownCache {
+    #cache = new Map();
+
+    /**
+     * Fetch options from url (or return cached).
+     * Each item in the array is mapped to { value: item[valueKey], label: item[labelKey] }.
+     *
+     * @returns {Promise<{value: any, label: string}[]>}
+     */
+    async getOptions(url, valueKey = 'id', labelKey = 'name') {
+        const cacheKey = `${url}:${valueKey}:${labelKey}`;
+        if (!this.#cache.has(cacheKey)) {
+            const data = await fetchAPI('GET', url);
+            const opts = data.map(item => ({
+                value: String(item[valueKey]),
+                label: String(item[labelKey]),
+            }));
+            this.#cache.set(cacheKey, opts);
+        }
+        return this.#cache.get(cacheKey);
+    }
+
+    /**
+     * Populate a <select> element with options.
+     * An empty placeholder option is prepended with value="".
+     * The option whose value matches selectedValue is pre-selected.
+     *
+     * @param {HTMLSelectElement} selectEl
+     * @param {string}            url
+     * @param {string}            valueKey
+     * @param {string}            labelKey
+     * @param {string|null}       selectedValue
+     */
+    async populateSelect(selectEl, url, valueKey, labelKey, selectedValue) {
+        const options = await this.getOptions(url, valueKey, labelKey);
+        selectEl.innerHTML = '<option value="">-- 選択 --</option>';
+        options.forEach(({ value, label }) => {
+            const opt = document.createElement('option');
+            opt.value    = value;
+            opt.text     = label;
+            opt.selected = String(selectedValue) === value;
+            selectEl.appendChild(opt);
+        });
+    }
+
+    /**
+     * Invalidate a cached entry (call after creating a new Group/Position/Member
+     * so the next dropdown population fetches fresh data).
+     *
+     * @param {string} url - the base URL whose cache entry to remove
+     */
+    invalidate(url) {
+        for (const key of this.#cache.keys()) {
+            if (key.startsWith(url + ':')) this.#cache.delete(key);
+        }
+    }
+}
+```
+
+**Supervisor dropdown conditional visibility:**
+The `members_tab.html` template renders the supervisor `<select>` with
+`data-conditional="supervisor"`. Table.js watches the position `<select>`
+`change` event: when a position is selected, it resolves `is_admin` from the
+cached position list and either:
+- `is_admin=true`  → hides and disables the supervisor cell; sends `supervisor_auth_id: null`
+- `is_admin=false` → shows and enables the supervisor cell; enforces non-empty selection
+
+---
+
+### 16.14 Web Application Entry Point
+
+**File:** `web_app.py` (project root)
+
+```python
+"""
+FastAPI web application entry point for the Asset Manager GUI.
+
+Start with:
+    uvicorn web_app:app --host 127.0.0.1 --port 8000 --workers 1
+
+CRITICAL: --workers 1 is mandatory. SQLite WAL mode does not support
+concurrent writers from multiple processes sharing the same file path.
+"""
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
+
+from src.api.exception_handlers import register_exception_handlers
+from src.api.routes import auth as auth_routes
+from src.api.routes import members as member_routes
+from src.api.routes import groups as group_routes
+from src.api.routes import positions as position_routes
+from src.api.routes import assets as asset_routes
+from src.auth.providers.dummy import DummyAuthProvider
+from src.db.session import create_engine_for, init_db
+from src.web import routes as web_routes
+
+
+def _pick_auth_provider():
+    """Select AuthProvider based on AUTH_PROVIDER env var (default: 'dummy')."""
+    name = os.getenv("AUTH_PROVIDER", "dummy").lower()
+    if name == "dummy":
+        return DummyAuthProvider()
+    # Future:
+    # if name == "ldap":  return LDAPAuthProvider()
+    # if name == "sso":   return SSOAuthProvider()
+    raise ValueError(f"Unknown AUTH_PROVIDER: {name!r}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup: initialise DB engine. Shutdown: dispose engine connections."""
+    db_path = Path(os.environ.get("DATABASE_PATH", "data/app.db"))
+    engine = create_engine_for(db_path)
+    init_db(engine)
+    app.state.engine        = engine
+    app.state.auth_provider = _pick_auth_provider()
+    app.state.templates     = Jinja2Templates(directory="src/web/templates")
+    yield
+    engine.dispose()
+
+
+app = FastAPI(
+    title="Asset Manager",
+    docs_url=None,    # Disable /docs and /openapi.json in production.
+    redoc_url=None,   # Enable conditionally via ENABLE_OPENAPI env var if needed.
+    lifespan=lifespan,
+)
+
+
+# ── Middleware (order matters: SessionMiddleware must be outermost) ────────────
+
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=os.environ.get(
+        "SESSION_SECRET_KEY",
+        "CHANGE-ME-generate-with-secrets.token_hex(32)",
+        # Fallback is intentionally weak. Production MUST set this env var.
+    ),
+    session_cookie="assetmgr_session",
+    max_age=28800,     # 8 hours
+    same_site="lax",
+    https_only=os.getenv("SESSION_HTTPS_ONLY", "false").lower() == "true",
+)
+
+
+# ── Exception handlers ────────────────────────────────────────────────────────
+
+register_exception_handlers(app)
+
+
+# ── Static files ──────────────────────────────────────────────────────────────
+
+app.mount("/static", StaticFiles(directory="src/web/static"), name="static")
+
+
+# ── Routers ───────────────────────────────────────────────────────────────────
+
+app.include_router(auth_routes.router,     prefix="/auth",  tags=["auth"])
+app.include_router(member_routes.router,   prefix="/api",   tags=["members"])
+app.include_router(group_routes.router,    prefix="/api",   tags=["groups"])
+app.include_router(position_routes.router, prefix="/api",   tags=["positions"])
+app.include_router(asset_routes.router,    prefix="/api",   tags=["assets"])
+app.include_router(web_routes.router,      tags=["ui"])
+
+
+# ── Root redirect ─────────────────────────────────────────────────────────────
+
+@app.get("/", include_in_schema=False)
+async def root(request: Request):
+    if request.session.get("auth_id"):
+        return RedirectResponse(url="/ui", status_code=302)
+    return RedirectResponse(url="/auth/login", status_code=302)
+```
+
+---
+
+### 16.15 Permissions Design (Stub)
+
+**File:** `src/permissions/policy.py`
+
+```python
+from __future__ import annotations
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+
+
+@dataclass
+class UserContext:
+    """
+    Represents the identity and role set of the currently authenticated user.
+    Constructed by get_current_user() in src/api/dependencies.py.
+    """
+    auth_id: str
+    roles:   list[str] = field(default_factory=lambda: ["user"])
+
+    @property
+    def is_admin(self) -> bool:
+        return "admin" in self.roles
+
+
+class PermissionPolicy(ABC):
+    """Abstract policy: maps (UserContext, resource, action) to allow/deny."""
+
+    @abstractmethod
+    def can_read(self, user: UserContext, resource: str) -> bool: ...
+
+    @abstractmethod
+    def can_write(self, user: UserContext, resource: str) -> bool: ...
+
+
+class AllowAllPolicy(PermissionPolicy):
+    """
+    Default v5 policy: all authenticated users can read and write everything.
+    Used while roles are not yet granularly assigned.
+    Resource and action parameters are accepted but ignored.
+    """
+    def can_read(self, user: UserContext, resource: str) -> bool:
+        return True
+
+    def can_write(self, user: UserContext, resource: str) -> bool:
+        return True
+
+
+class AdminWritePolicy(PermissionPolicy):
+    """
+    Future policy: read is open to all; writes require 'admin' role.
+    Intended for post-v5 implementation when Position.is_admin drives role assignment.
+    NOT wired into routes in v5; provided as design artefact for the implementer.
+    """
+    def can_read(self, user: UserContext, resource: str) -> bool:
+        return True
+
+    def can_write(self, user: UserContext, resource: str) -> bool:
+        return user.is_admin
+```
+
+**File:** `src/permissions/permission_service.py`
+
+```python
+from src.permissions.policy import PermissionPolicy, UserContext
+
+
+class PermissionService:
+    """
+    Evaluates access control decisions using the configured PermissionPolicy.
+    Instantiated once in web_app.py lifespan and stored on app.state.
+
+    Route handlers that need permission checks call:
+        perm_svc = request.app.state.permission_service
+        if not perm_svc.check(current_user, "members", "write"):
+            raise HTTPException(403)
+    """
+
+    def __init__(self, policy: PermissionPolicy) -> None:
+        self._policy = policy
+
+    def check(self, user: UserContext, resource: str, action: str) -> bool:
+        """
+        Evaluate an access decision.
+        action: "read" | "write"
+        resource: "members" | "groups" | "positions" | "assets" | "asset-tables"
+        Returns True if the action is allowed, False if denied.
+        Route handlers raise HTTP 403 on False.
+        """
+        if action == "read":
+            return self._policy.can_read(user, resource)
+        if action == "write":
+            return self._policy.can_write(user, resource)
+        return False
+```
+
+> **v5 wiring note:** In v5, `AllowAllPolicy` is used unconditionally. The
+> `PermissionService` is instantiated but permission checks are **not yet
+> applied in routes** (all authenticated users can do everything). The stub is
+> present to establish the pattern so v6 can add checks without refactoring routes.
+
+---
+
+### 16.16 systemd Service File
+
+**File:** `deploy/asset-manager-web.service`
+
+```ini
+[Unit]
+Description=Asset Manager Web GUI (uvicorn)
+Documentation=file:///opt/asset-manager/docs/architecture.md
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=assetmgr
+Group=assetmgr
+WorkingDirectory=/opt/asset-manager
+
+# Secrets and runtime config — do NOT hardcode values here.
+# Create /etc/asset-manager/env (chmod 640, chown root:assetmgr) containing:
+#   SESSION_SECRET_KEY=<output of: python3 -c "import secrets; print(secrets.token_hex(32))">
+#   DATABASE_PATH=/var/lib/asset-manager/app.db
+#   SESSION_HTTPS_ONLY=true
+#   AUTH_PROVIDER=dummy
+EnvironmentFile=/etc/asset-manager/env
+
+ExecStart=/opt/asset-manager/.venv/bin/uvicorn web_app:app \
+    --host 127.0.0.1 \
+    --port 8000 \
+    --workers 1 \
+    --log-level info \
+    --access-log
+
+# --workers 1 is MANDATORY. SQLite cannot support concurrent writers
+# across separate processes. Increasing this value risks data corruption.
+
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=30
+TimeoutStopSec=30
+
+# Systemd hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+
+# Allow writes only to the DB directory and log directory
+ReadWritePaths=/var/lib/asset-manager /var/log/asset-manager
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**Deployment procedure:**
+```bash
+# Create service user (no login shell)
+sudo useradd --system --shell /sbin/nologin --home /opt/asset-manager assetmgr
+
+# Install application
+sudo cp -r /path/to/asset-manager /opt/asset-manager
+sudo chown -R assetmgr:assetmgr /opt/asset-manager
+
+# Create DB and log directories
+sudo install -d -o assetmgr -g assetmgr -m 750 /var/lib/asset-manager
+sudo install -d -o assetmgr -g assetmgr -m 750 /var/log/asset-manager
+
+# Create env file with secrets
+sudo install -o root -g assetmgr -m 640 /dev/null /etc/asset-manager/env
+# Edit /etc/asset-manager/env with SESSION_SECRET_KEY etc.
+
+# Enable and start
+sudo cp deploy/asset-manager-web.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now asset-manager-web
+```
+
+---
+
+### 16.17 Nginx Reverse Proxy Configuration
+
+**File:** `deploy/nginx.conf`
+
+```nginx
+# /etc/nginx/sites-available/asset-manager
+# Symlink to enable: ln -s /etc/nginx/sites-available/asset-manager \
+#                           /etc/nginx/sites-enabled/asset-manager
+
+# HTTP → HTTPS redirect
+server {
+    listen      80;
+    listen      [::]:80;
+    server_name asset-manager.internal;
+    return 301  https://$host$request_uri;
+}
+
+server {
+    listen      443 ssl http2;
+    listen      [::]:443 ssl http2;
+    server_name asset-manager.internal;
+
+    # ── TLS ────────────────────────────────────────────────────────────────
+    ssl_certificate     /etc/ssl/asset-manager/fullchain.pem;
+    ssl_certificate_key /etc/ssl/asset-manager/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:\
+ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # ── Security headers ───────────────────────────────────────────────────
+    add_header Strict-Transport-Security
+        "max-age=63072000; includeSubDomains; preload" always;
+    add_header X-Frame-Options            "DENY"        always;
+    add_header X-Content-Type-Options     "nosniff"     always;
+    add_header Referrer-Policy            "strict-origin-when-cross-origin" always;
+    add_header Content-Security-Policy
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'" always;
+    add_header Permissions-Policy
+        "geolocation=(), microphone=(), camera=()" always;
+
+    # ── Request limits ─────────────────────────────────────────────────────
+    client_max_body_size 256k;   # API payloads are small; no file upload in v5
+
+    # ── Static assets (served directly by Nginx, bypassing uvicorn) ────────
+    location /static/ {
+        alias   /opt/asset-manager/src/web/static/;
+        expires 1d;
+        add_header Cache-Control "public, immutable";
+        access_log off;
+    }
+
+    # ── Application proxy ──────────────────────────────────────────────────
+    location / {
+        proxy_pass          http://127.0.0.1:8000;
+        proxy_http_version  1.1;
+        proxy_set_header    Host              $host;
+        proxy_set_header    X-Real-IP         $remote_addr;
+        proxy_set_header    X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header    X-Forwarded-Proto $scheme;
+        # X-Forwarded-Proto is used by SessionMiddleware to set the Secure
+        # attribute on the session cookie when SESSION_HTTPS_ONLY=true.
+        proxy_set_header    Connection        "";
+        proxy_read_timeout  60s;
+        proxy_send_timeout  60s;
+    }
+}
+```
+
+**Notes:**
+- `Content-Security-Policy` includes `'unsafe-inline'` for `style-src` because
+  Bootstrap 5 injects some inline styles. If Bootstrap is replaced with a
+  CSP-compatible stylesheet, this can be removed.
+- `script-src 'self'` is intentionally strict — no CDN scripts allowed.
+  All JS must be vendored under `/static/js/`.
+- `client_max_body_size 256k` is conservative. If the CSV import feature is
+  later exposed via the GUI (not in v5), increase to `4m`.
+
+---
+
+### 16.18 Constraints and Tradeoffs
+
+| # | Constraint / Tradeoff | Impact | Mitigation |
+|---|----------------------|--------|------------|
+| 1 | **SQLite single-writer → workers=1** | No horizontal scaling without DB migration | Documented; migrate to PostgreSQL before increasing workers |
+| 2 | **Sync services in ASGI framework** | FastAPI runs sync route handlers in a thread-pool executor (via `run_in_threadpool`). There is no true async I/O gain. | Acceptable at departmental scale. Async does not help SQLite-backed services. |
+| 3 | **Dynamic asset table schemas untyped at API boundary** | `/api/assets/{table_name}` returns `list[dict]` not a typed Pydantic model. Runtime schema is only known after `MetaData.reflect()`. | Documented; `AssetResponse` class is provided for the mandatory-column subset. |
+| 4 | **MemberUpdate `supervisor_auth_id` ambiguity** | JSON `null` means "clear supervisor"; absent field means "don't change". Clients must use `exclude_unset=True` pattern and send explicit `null` to clear. | Clearly documented in schema docstring; JS layer must serialize `null` explicitly. |
+| 5 | **CSRF token per-session (not per-request)** | A stolen CSRF token is valid for the session lifetime. | Mitigated by `HttpOnly` cookie (JS cannot steal session token), `SameSite=Lax`, and short session `max_age=8h`. |
+| 6 | **DummyAuthProvider in dev** | Any non-empty string logs in as any user. | Enforced policy: `AUTH_PROVIDER=dummy` is only set in dev env. Production must set `AUTH_PROVIDER=ldap` or equivalent once implemented. |
+| 7 | **LDAPAuthProvider / SSOAuthProvider are stubs** | Not usable in production without implementation. | Stubs raise `NotImplementedError`; selecting them in production fails loudly at startup rather than silently. |
+| 8 | **Bootstrap vendored, not CDN** | Static files directory grows by ~70KB (minified). Must be updated manually on Bootstrap upgrade. | No CDN dependency is a deliberate security/availability choice for a private intranet system. |
+| 9 | **Jinja2 auto-escape covers HTML; JSON is separate** | XSS is prevented in templates; JSON API responses are inherently safe (no HTML rendering in JSON). | FastAPI's `JSONResponse` does not render HTML. Jinja2 `{{ }}` auto-escapes. No raw `|safe` filters should be used. |
+| 10 | **Session rotation on password change** | No hook currently invalidates existing sessions if an operator's auth_id is reassigned or soft-deleted. | Acceptable for v5 (no password change feature). If soft-delete of a logged-in user is possible, add a `deleted_at` check in `require_login`. |
+| 11 | **No HTTPS in local dev** | `SessionMiddleware` with `https_only=False` sets non-Secure cookie. | Documented as dev-only. `SESSION_HTTPS_ONLY` env var controls this; CI/CD must verify production sets it true. |
+| 12 | **Asset records tab uses two-step UX** | User must first click a table name to load records. There is no "all assets" view. | Consistent with the CLI's `asset list --table <name>` model; keeps initial page load fast. |
+
+---
+
+### 16.19 Open Questions (v5)
+
+| # | Question | Impact |
+|---|----------|--------|
+| Q18 | Should the `operator` field passed to service methods be the logged-in user's `auth_id` (current design), or a separate audit label? | Determines what appears in `member_history.changed_by` and `asset_history.operator`. Current design means an admin editing another member's record shows their own `auth_id` as operator — which is correct for audit. |
+| Q19 | Should `Position.is_admin` drive automatic role assignment (`roles: ["admin"]`) at login time? Currently all users receive `["user"]`. | Affects future `AdminWritePolicy` enforcement. Requires `MemberService._get_active()` lookup in `AuthService.login()`. |
+| Q20 | Should `/api/members/{auth_id}` include soft-deleted members, or only active ones? Currently `require_login` only checks session; a soft-deleted user can still log in via `DummyAuthProvider`. | Add a `deleted_at IS NULL` check in `require_login` or `AuthService.login()` for production correctness. |
+| Q21 | Should the assets tab support deleting asset tables? `AssetMetadataService` has no `drop_asset_table()` method yet. Physical SQLite table removal with history cleanup is a significant design task. | Deferred to v6. Add `DELETE /api/asset-tables/{table_name}` in a future sprint. |
+| Q22 | Should the search endpoint `GET /api/members/search?q=` be paginated? Currently `MemberService.search()` returns all matches. | At departmental scale this is fine. If membership grows >1 000, add `limit`/`offset` or cursor-based pagination. |
+| Q23 | Should inline-editing be disabled for `auth_id`, or should the UI allow re-keying a member's auth_id (which would require a `MemberService.rekey()` that updates all history records)? | Current design: `auth_id` is read-only after creation. `rekey` is not in scope and would be a high-risk operation. |
+| Q24 | Should the login page support a non-JS fallback for form submission? The current form action is a plain HTML POST — yes, it works without JS. JS is additive for inline editing only. | Confirm with operators whether a no-JS login path is required. |
+| Q25 | Should `GET /ui` inject data for all tabs on initial load (eliminates tab-switch AJAX delay) or only the active tab (reduces initial payload)? | Current design: active tab only. If operators frequently switch all tabs, pre-load all tabs on server render. |

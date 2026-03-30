@@ -1,0 +1,16 @@
+[Unit]
+Description=Asset Manager Web Application
+After=network.target
+
+[Service]
+Type=simple
+User=asset-manager
+WorkingDirectory=/opt/asset-manager
+EnvironmentFile=/opt/asset-manager/deploy/.env
+# --workers 1 is MANDATORY: SQLite WAL does not support concurrent writers across processes
+ExecStart=/opt/asset-manager/.venv/bin/uvicorn web_app:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

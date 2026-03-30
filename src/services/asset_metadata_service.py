@@ -127,8 +127,10 @@ class AssetMetadataService:
         # Ensure it's actually registered (raises NotFoundError if not)
         AssetMetadataService.get_table_metadata(session, table_name)
         meta = MetaData()
-        with engine.connect() as conn:
-            meta.reflect(conn, only=[table_name])
+        # Reflect through the active session connection so we do not interfere with
+        # an in-flight transaction (notably with SQLite StaticPool in tests).
+        conn = session.connection()
+        meta.reflect(conn, only=[table_name])
         if table_name not in meta.tables:
             raise NotFoundError(f"Table '{table_name}' does not exist in the database.")
         return meta.tables[table_name]
