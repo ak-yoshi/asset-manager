@@ -71,9 +71,11 @@ class MemberService:
 
     @staticmethod
     def _validate_supervisor(
-        session: Session, position: Position, supervisor_auth_id: str | None
+        session: Session, position: Position | None, supervisor_auth_id: str | None
     ) -> None:
         """Enforce the supervisor constraint relative to the admin flag."""
+        if position is None:
+            return  # no position set; skip admin/supervisor constraint
         if position.is_admin:
             if supervisor_auth_id is not None:
                 raise SupervisorConstraintError(
@@ -107,8 +109,8 @@ class MemberService:
         last_name: str,
         first_name: str,
         email: str,
-        group_id: int,
-        position_id: int,
+        group_name: str | None = None,
+        position_name: str | None = None,
         supervisor_auth_id: str | None = None,
         operator: str = "system",
     ) -> Member:
@@ -117,6 +119,8 @@ class MemberService:
         last_name = last_name.strip()
         first_name = first_name.strip()
         email = email.strip().lower()
+        group_name = (group_name.strip() or None) if group_name is not None else None
+        position_name = (position_name.strip() or None) if position_name is not None else None
 
         if not auth_id:
             raise ValidationError("auth_id must not be empty.")
@@ -135,8 +139,11 @@ class MemberService:
         from src.services.group_service import GroupService
         from src.services.position_service import PositionService
 
-        GroupService.get_by_id(session, group_id)
-        position = PositionService.get_by_id(session, position_id)
+        if group_name is not None:
+            GroupService.get_by_name(session, group_name)
+        position: Position | None = None
+        if position_name is not None:
+            position = PositionService.get_by_name(session, position_name)
 
         # Supervisor constraint
         MemberService._validate_supervisor(session, position, supervisor_auth_id)
@@ -146,8 +153,8 @@ class MemberService:
             last_name=last_name,
             first_name=first_name,
             email=email,
-            group_id=group_id,
-            position_id=position_id,
+            group_name=group_name,
+            position_name=position_name,
             supervisor_auth_id=supervisor_auth_id,
         )
         session.add(member)
@@ -195,8 +202,8 @@ class MemberService:
         last_name: str | None = None,
         first_name: str | None = None,
         email: str | None = None,
-        group_id: int | None = None,
-        position_id: int | None = None,
+        group_name: str | None = None,
+        position_name: str | None = None,
         supervisor_auth_id: object = _UNSET,
     ) -> Member:
         """
@@ -252,29 +259,47 @@ class MemberService:
                 MemberService._check_no_duplicate_email(session, email, exclude_auth_id=auth_id)
                 changes["email"] = (member.email, email)
 
-        if group_id is not None and group_id != member.group_id:
-            GroupService.get_by_id(session, group_id)
-            changes["group_id"] = (str(member.group_id), str(group_id))
+        if group_name is not None:
+            group_name = group_name.strip() or None
+            if group_name is not None:
+                GroupService.get_by_name(session, group_name)
+            if group_name != member.group_name:
+                changes["group_name"] = (member.group_name, group_name)
 
         new_position: Position | None = None
-        if position_id is not None and position_id != member.position_id:
-            new_position = PositionService.get_by_id(session, position_id)
-            changes["position_id"] = (str(member.position_id), str(position_id))
+        if position_name is not None:
+            position_name = position_name.strip() or None
+            if position_name is not None:
+                if position_name != member.position_name:
+                    new_position = PositionService.get_by_name(session, position_name)
+                    changes["position_name"] = (member.position_name, position_name)
+                else:
+                    new_position = PositionService.get_by_name(session, member.position_name)
+            else:
+                # explicitly clearing position_name
+                if member.position_name is not None:
+                    changes["position_name"] = (member.position_name, None)
+                new_position = None
         else:
-            new_position = member.position  # current position
+            new_position = (
+                PositionService.get_by_name(session, member.position_name)
+                if member.position_name
+                else None
+            )
 
         # Handle supervisor_auth_id
         new_supervisor_auth_id = _UNSET
         if supervisor_auth_id is not _UNSET:
             # Auto-clear if position changed to admin
-            if new_position.is_admin and supervisor_auth_id is not None:
-                raise SupervisorConstraintError(
-                    "Admin positions must not have a supervisor."
-                )
-            if not new_position.is_admin and supervisor_auth_id is None:
-                raise SupervisorConstraintError(
-                    "Non-admin members must have a supervisor."
-                )
+            if new_position is not None:
+                if new_position.is_admin and supervisor_auth_id is not None:
+                    raise SupervisorConstraintError(
+                        "Admin positions must not have a supervisor."
+                    )
+                if not new_position.is_admin and supervisor_auth_id is None:
+                    raise SupervisorConstraintError(
+                        "Non-admin members must have a supervisor."
+                    )
             if supervisor_auth_id != member.supervisor_auth_id:
                 if supervisor_auth_id is not None:
                     sup = (
@@ -288,7 +313,12 @@ class MemberService:
                         )
                 changes["supervisor_auth_id"] = (member.supervisor_auth_id, supervisor_auth_id)
                 new_supervisor_auth_id = supervisor_auth_id
-        elif "position_id" in changes and new_position.is_admin and member.supervisor_auth_id is not None:
+        elif (
+            "position_name" in changes
+            and new_position is not None
+            and new_position.is_admin
+            and member.supervisor_auth_id is not None
+        ):
             # Position changed to admin -> automatically clear supervisor
             changes["supervisor_auth_id"] = (member.supervisor_auth_id, None)
             new_supervisor_auth_id = None
@@ -299,20 +329,21 @@ class MemberService:
         else:
             effective_supervisor = member.supervisor_auth_id
 
-        if new_position.is_admin and effective_supervisor is not None:
-            raise SupervisorConstraintError("Admin positions must not have a supervisor.")
-        if not new_position.is_admin and effective_supervisor is None:
-            raise SupervisorConstraintError(
-                "Non-admin members must have a supervisor (supervisor_auth_id required). "
-                "Use --supervisor or --clear-supervisor to set it."
-            )
+        if new_position is not None:
+            if new_position.is_admin and effective_supervisor is not None:
+                raise SupervisorConstraintError("Admin positions must not have a supervisor.")
+            if not new_position.is_admin and effective_supervisor is None:
+                raise SupervisorConstraintError(
+                    "Non-admin members must have a supervisor (supervisor_auth_id required). "
+                    "Use --supervisor or --clear-supervisor to set it."
+                )
 
         if not changes:
             return member  # nothing to do
 
         # Apply changes
         for field, (old_val, new_val) in changes.items():
-            setattr(member, field, new_val if field not in ("group_id", "position_id") else int(new_val))
+            setattr(member, field, new_val)
             HistoryService.record_change(session, auth_id, field, old_val, new_val, operator)
 
         if new_supervisor_auth_id is not _UNSET:

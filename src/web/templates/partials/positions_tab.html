@@ -10,14 +10,25 @@
   <table class="table table-hover table-sm" id="positions-table">
     <thead class="table-dark">
       <tr>
-        <th>ID</th>
-        <th>Name</th>
-        <th>Admin</th>
+        <th data-col="name">
+          <div class="d-flex align-items-center gap-1">
+            <span>Name</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
+        <th data-col="is_admin">
+          <div class="d-flex align-items-center gap-1">
+            <span>Admin</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
         <th>Actions</th>
       </tr>
     </thead>
     <tbody id="positions-tbody">
-      <tr><td colspan="4" class="text-center text-muted">Loading...</td></tr>
+      <tr><td colspan="3" class="text-center text-muted">Loading...</td></tr>
     </tbody>
   </table>
 </div>

@@ -6,22 +6,59 @@
   </button>
 </div>
 
-<div class="mb-2">
-  <input type="text" id="member-search" class="form-control form-control-sm"
-         placeholder="Search by auth_id, name, or email...">
-</div>
-
 <div class="table-responsive">
   <table class="table table-hover table-sm" id="members-table">
     <thead class="table-dark">
       <tr>
-        <th>Auth ID</th>
-        <th>Last Name</th>
-        <th>First Name</th>
-        <th>Email</th>
-        <th>Group</th>
-        <th>Position</th>
-        <th>Supervisor</th>
+        <th data-col="auth_id">
+          <div class="d-flex align-items-center gap-1">
+            <span>Auth ID</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
+        <th data-col="last_name">
+          <div class="d-flex align-items-center gap-1">
+            <span>Last Name</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
+        <th data-col="first_name">
+          <div class="d-flex align-items-center gap-1">
+            <span>First Name</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
+        <th data-col="email">
+          <div class="d-flex align-items-center gap-1">
+            <span>Email</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
+        <th data-col="group_name">
+          <div class="d-flex align-items-center gap-1">
+            <span>Group</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
+        <th data-col="position_name">
+          <div class="d-flex align-items-center gap-1">
+            <span>Position</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
+        <th data-col="supervisor">
+          <div class="d-flex align-items-center gap-1">
+            <span>Supervisor</span>
+            <button class="sort-btn btn btn-link btn-sm p-0 text-white" title="Sort">⇅</button>
+          </div>
+          <input class="col-filter form-control form-control-sm mt-1" placeholder="Filter..." autocomplete="off">
+        </th>
         <th>Actions</th>
       </tr>
     </thead>
@@ -45,10 +82,10 @@
           <input type="text" class="form-control mb-2" name="last_name" placeholder="Last Name" required>
           <input type="text" class="form-control mb-2" name="first_name" placeholder="First Name" required>
           <input type="email" class="form-control mb-2" name="email" placeholder="Email" required>
-          <select class="form-select mb-2" name="group_id" id="member-group-select" required>
+          <select class="form-select mb-2" name="group_name" id="member-group-select" required>
             <option value="">- Select Group -</option>
           </select>
-          <select class="form-select mb-2" name="position_id" id="member-position-select" required>
+          <select class="form-select mb-2" name="position_name" id="member-position-select" required>
             <option value="">- Select Position -</option>
           </select>
           <label class="form-label small">Supervisor (leave blank if admin)</label>
@@ -87,9 +124,9 @@
             <option value="">- Select Position -</option>
           </select>
           <label class="form-label small">Supervisor</label>
-          <input type="text" class="form-control mb-2" id="edit-supervisor"
-                 list="member-supervisor-list" placeholder="Supervisor Auth ID">
-          <small class="text-muted">Clear this field to remove supervisor assignment.</small>
+          <select class="form-select mb-2" id="edit-supervisor">
+            <option value="">(None — admin members only)</option>
+          </select>
         </form>
       </div>
       <div class="modal-footer">

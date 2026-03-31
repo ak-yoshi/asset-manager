@@ -19,12 +19,8 @@ class Member(Base, TimestampMixin):
     first_name: Mapped[str] = mapped_column(String(128), nullable=False)
     email: Mapped[str] = mapped_column(String(256), unique=True, nullable=False)
 
-    group_id: Mapped[int] = mapped_column(
-        ForeignKey("groups.id", ondelete="RESTRICT"), nullable=False
-    )
-    position_id: Mapped[int] = mapped_column(
-        ForeignKey("positions.id", ondelete="RESTRICT"), nullable=False
-    )
+    group_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    position_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
     supervisor_auth_id: Mapped[str | None] = mapped_column(
         String(128),
         ForeignKey("members.auth_id", ondelete="SET NULL"),
@@ -37,8 +33,6 @@ class Member(Base, TimestampMixin):
     )
 
     # Relationships
-    group: Mapped["Group"] = relationship("Group", back_populates="members")
-    position: Mapped["Position"] = relationship("Position", back_populates="members")
     supervisor: Mapped["Member | None"] = relationship(
         "Member", remote_side="Member.auth_id", foreign_keys="[Member.supervisor_auth_id]"
     )

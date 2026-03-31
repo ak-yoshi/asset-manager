@@ -1,9 +1,11 @@
 /**
- * positions.js - Positions tab logic
+ * positions.js - Positions tab logic (with per-column sort & filter)
  */
 "use strict";
 
 let positionsData = [];
+let positionSort = { key: "name", dir: 1 };
+let positionFilters = {};
 
 async function loadPositions() {
   const resp = await apiFetch("/api/positions");
@@ -12,21 +14,61 @@ async function loadPositions() {
     return;
   }
   positionsData = await resp.json();
-  renderPositions();
+  applyPositionSortFilter();
 }
 
-function renderPositions() {
+function positionFieldValue(p, key) {
+  if (key === "is_admin") return p.is_admin ? "admin" : "";
+  return String(p[key] ?? "");
+}
+
+function applyPositionSortFilter() {
+  let data = positionsData.slice();
+
+  for (const [key, val] of Object.entries(positionFilters)) {
+    if (!val) continue;
+    const q = val.toLowerCase();
+    data = data.filter((p) => positionFieldValue(p, key).toLowerCase().includes(q));
+  }
+
+  const { key, dir } = positionSort;
+  data.sort((a, b) => {
+    const av = positionFieldValue(a, key);
+    const bv = positionFieldValue(b, key);
+    if (key === "id") return dir * (Number(a.id) - Number(b.id));
+    return dir * av.localeCompare(bv, "ja");
+  });
+
+  renderPositions(data);
+  updatePositionSortIcons();
+}
+
+function updatePositionSortIcons() {
+  document.querySelectorAll("#positions-table th[data-col]").forEach((th) => {
+    const btn = th.querySelector(".sort-btn");
+    if (!btn) return;
+    const col = th.dataset.col;
+    if (col === positionSort.key) {
+      btn.textContent = positionSort.dir === 1 ? "▲" : "▼";
+      btn.classList.add("active-sort");
+    } else {
+      btn.textContent = "⇅";
+      btn.classList.remove("active-sort");
+    }
+  });
+}
+
+function renderPositions(data) {
   const tbody = document.getElementById("positions-tbody");
   if (!tbody) return;
-  if (positionsData.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted">No positions found.</td></tr>';
+  if (data.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted">No positions found.</td></tr>';
     return;
   }
-  tbody.innerHTML = positionsData
+  tbody.innerHTML = data
     .map(
       (p) => `
     <tr data-id="${p.id}">
-      <td>${p.id}</td>
       <td>${escapeHtml(p.name)}</td>
       <td>${p.is_admin ? '<span class="badge bg-warning text-dark">Admin</span>' : ""}</td>
       <td class="btn-action-group">
@@ -52,6 +94,28 @@ function openEditPosition(id) {
 
 document.addEventListener("DOMContentLoaded", () => {
   loadPositions();
+
+  // Column sort
+  document.querySelectorAll("#positions-table th[data-col]").forEach((th) => {
+    th.querySelector(".sort-btn")?.addEventListener("click", () => {
+      const col = th.dataset.col;
+      if (positionSort.key === col) {
+        positionSort.dir *= -1;
+      } else {
+        positionSort = { key: col, dir: 1 };
+      }
+      applyPositionSortFilter();
+    });
+  });
+
+  // Column filter
+  document.querySelectorAll("#positions-table th[data-col] .col-filter").forEach((input) => {
+    input.addEventListener("input", (e) => {
+      const col = e.target.closest("th").dataset.col;
+      positionFilters[col] = e.target.value;
+      applyPositionSortFilter();
+    });
+  });
 
   document.getElementById("save-position-btn")?.addEventListener("click", async () => {
     const name = document.getElementById("new-position-name").value.trim();

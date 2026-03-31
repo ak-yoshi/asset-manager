@@ -15,8 +15,8 @@ def _display_member(member) -> None:
     click.echo(f"  auth_id         : {member.auth_id}")
     click.echo(f"  name            : {member.last_name} {member.first_name}")
     click.echo(f"  email           : {member.email}")
-    click.echo(f"  group_id        : {member.group_id}")
-    click.echo(f"  position_id     : {member.position_id}")
+    click.echo(f"  group           : {member.group_name or '(none)'}")
+    click.echo(f"  position        : {member.position_name or '(none)'}")
     click.echo(f"  supervisor      : {member.supervisor_auth_id or '(none)'}")
     click.echo(f"  created_at      : {member.created_at}")
     click.echo(f"  updated_at      : {member.updated_at}")
@@ -32,8 +32,8 @@ def member_cli() -> None:
 @click.option("--last-name", required=True, help="Family name.")
 @click.option("--first-name", required=True, help="Given name.")
 @click.option("--email", required=True, help="Email address.")
-@click.option("--group-id", required=True, type=int, help="Group ID.")
-@click.option("--position-id", required=True, type=int, help="Position ID.")
+@click.option("--group", default=None, help="Group name (optional).")
+@click.option("--position", default=None, help="Position name (optional).")
 @click.option("--supervisor", "supervisor_auth_id", default=None, help="Supervisor auth ID.")
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
 @click.pass_context
@@ -43,8 +43,8 @@ def create_member(
     last_name: str,
     first_name: str,
     email: str,
-    group_id: int,
-    position_id: int,
+    group: str,
+    position: str,
     supervisor_auth_id: str | None,
     operator: str,
 ) -> None:
@@ -57,8 +57,8 @@ def create_member(
             last_name=last_name,
             first_name=first_name,
             email=email,
-            group_id=group_id,
-            position_id=position_id,
+            group_name=group,
+            position_name=position,
             supervisor_auth_id=supervisor_auth_id,
             operator=operator,
         )
@@ -78,12 +78,12 @@ def list_members(ctx: click.Context) -> None:
     if not members:
         click.echo("No active members found.")
         return
-    click.echo(f"{'Auth ID':<20} {'Name':<25} {'Email':<35} {'Group':<8} {'Position':<12} {'Supervisor'}")
+    click.echo(f"{'Auth ID':<20} {'Name':<25} {'Email':<35} {'Group':<20} {'Position':<20} {'Supervisor'}")
     click.echo("-" * 115)
     for m in members:
         click.echo(
             f"{m.auth_id:<20} {m.last_name + ' ' + m.first_name:<25} "
-            f"{m.email:<35} {m.group_id:<8} {m.position_id:<12} {m.supervisor_auth_id or '(none)'}"
+            f"{m.email:<35} {(m.group_name or ''):<20} {(m.position_name or ''):<20} {m.supervisor_auth_id or '(none)'}"
         )
 
 
@@ -107,8 +107,8 @@ def search_members(ctx: click.Context, query: str) -> None:
 @click.option("--last-name", default=None, help="New family name.")
 @click.option("--first-name", default=None, help="New given name.")
 @click.option("--email", default=None, help="New email address.")
-@click.option("--group-id", default=None, type=int, help="New group ID.")
-@click.option("--position-id", default=None, type=int, help="New position ID.")
+@click.option("--group", default=None, help="New group name.")
+@click.option("--position", default=None, help="New position name.")
 @click.option("--supervisor", "supervisor_auth_id", default=None, help="New supervisor auth ID.")
 @click.option("--clear-supervisor", is_flag=True, default=False, help="Clear supervisor field.")
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
@@ -119,8 +119,8 @@ def update_member(
     last_name: str | None,
     first_name: str | None,
     email: str | None,
-    group_id: int | None,
-    position_id: int | None,
+    group: str | None,
+    position: str | None,
     supervisor_auth_id: str | None,
     clear_supervisor: bool,
     operator: str,
@@ -144,8 +144,8 @@ def update_member(
             last_name=last_name,
             first_name=first_name,
             email=email,
-            group_id=group_id,
-            position_id=position_id,
+            group_name=group,
+            position_name=position,
             supervisor_auth_id=resolved_supervisor,
         )
         click.echo(f"Updated member '{auth_id}':")
@@ -214,9 +214,9 @@ def member_history(ctx: click.Context, auth_id: str) -> None:
 def import_members(ctx: click.Context, csv_path: Path, operator: str, overwrite: bool) -> None:
     """Import members from a CSV file.
 
-    Supports group/position resolution by name (group, position columns) or by ID
-    (group_id, position_id columns). Supervisor is auto-assigned from the single
-    admin member in the same group when not explicitly specified.
+    Supports group/position resolution by name (group, position columns).
+    Supervisor is auto-assigned from the single admin member in the same group
+    when not explicitly specified.
     """
     from src.services.csv_import_service import ImportMode
     session: Session = ctx.obj["session"]

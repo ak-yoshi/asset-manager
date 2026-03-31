@@ -66,7 +66,7 @@ class GroupService:
         group = GroupService.get_by_id(session, group_id)
         active_refs = (
             session.query(Member)
-            .filter(Member.group_id == group_id, Member.deleted_at.is_(None))
+            .filter(Member.group_name == group.name, Member.deleted_at.is_(None))
             .count()
         )
         if active_refs > 0:

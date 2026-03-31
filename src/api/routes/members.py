@@ -15,7 +15,7 @@ def _build_update_kwargs(body: MemberUpdate) -> dict:
     from 'explicitly set to None' (-> clear supervisor).
     """
     kwargs: dict = {}
-    for field in ("last_name", "first_name", "email", "group_id", "position_id"):
+    for field in ("last_name", "first_name", "email", "group_name", "position_name"):
         if field in body.model_fields_set:
             kwargs[field] = getattr(body, field)
     if "supervisor_auth_id" in body.model_fields_set:
@@ -48,8 +48,8 @@ def create_member(
         last_name=body.last_name,
         first_name=body.first_name,
         email=body.email,
-        group_id=body.group_id,
-        position_id=body.position_id,
+        group_name=body.group_name,
+        position_name=body.position_name,
         supervisor_auth_id=body.supervisor_auth_id,
         operator=current_user,
     )
