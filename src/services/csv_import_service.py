@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from enum import Enum
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from src.services.asset_metadata_service import AssetMetadataService
 from src.services.asset_service import AssetService
 from src.services.exceptions import (
     AssetManagerError,
+    DuplicateError,
     HeaderValidationError,
     NotFoundError,
     RowImportError,
@@ -21,12 +23,19 @@ from src.services.member_service import MemberService
 from src.services.position_service import PositionService
 
 
+class ImportMode(str, Enum):
+    APPEND = "append"
+    OVERWRITE = "overwrite"
+
+
 @dataclass
 class ImportResult:
     """Result summary from a CSV import operation."""
 
     total: int = 0
     inserted: int = 0
+    updated: int = 0
+    skipped: int = 0
     failed: int = 0
 
 
@@ -79,7 +88,11 @@ class CsvImportService:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def import_groups(session: Session, csv_path: Path) -> ImportResult:
+    def import_groups(
+        session: Session,
+        csv_path: Path,
+        mode: ImportMode = ImportMode.APPEND,
+    ) -> ImportResult:
         """Import groups from a CSV file.
 
         Required columns: name
@@ -95,6 +108,9 @@ class CsvImportService:
                     GroupService.create(session, name=row["name"])
                     result.inserted += 1
                 except AssetManagerError as exc:
+                    if mode == ImportMode.OVERWRITE and isinstance(exc, DuplicateError):
+                        result.skipped += 1
+                        continue
                     result.failed += 1
                     raise RowImportError(row_num, str(exc)) from exc
                 except ValueError as exc:
@@ -104,7 +120,11 @@ class CsvImportService:
         return result
 
     @staticmethod
-    def import_positions(session: Session, csv_path: Path) -> ImportResult:
+    def import_positions(
+        session: Session,
+        csv_path: Path,
+        mode: ImportMode = ImportMode.APPEND,
+    ) -> ImportResult:
         """Import positions from a CSV file.
 
         Required columns: name, is_admin
@@ -121,6 +141,11 @@ class CsvImportService:
                     PositionService.create(session, name=row["name"], is_admin=is_admin)
                     result.inserted += 1
                 except AssetManagerError as exc:
+                    if mode == ImportMode.OVERWRITE and isinstance(exc, DuplicateError):
+                        existing = PositionService.get_by_name(session, row["name"].strip())
+                        PositionService.update(session, existing.id, is_admin=is_admin)
+                        result.updated += 1
+                        continue
                     result.failed += 1
                     raise RowImportError(row_num, str(exc)) from exc
                 except ValueError as exc:
@@ -134,6 +159,7 @@ class CsvImportService:
         session: Session,
         csv_path: Path,
         operator: str = "system",
+        mode: ImportMode = ImportMode.APPEND,
     ) -> ImportResult:
         """Import members from a CSV file.
 
@@ -179,6 +205,20 @@ class CsvImportService:
                     )
                     result.inserted += 1
                 except AssetManagerError as exc:
+                    if mode == ImportMode.OVERWRITE and isinstance(exc, DuplicateError):
+                        MemberService.update(
+                            session,
+                            auth_id=row["auth_id"],
+                            operator=row_operator,
+                            last_name=row["last_name"],
+                            first_name=row["first_name"],
+                            email=row["email"],
+                            group_id=group_id,
+                            position_id=position_id,
+                            supervisor_auth_id=supervisor_auth_id,
+                        )
+                        result.updated += 1
+                        continue
                     result.failed += 1
                     raise RowImportError(row_num, str(exc)) from exc
                 except ValueError as exc:
@@ -194,6 +234,7 @@ class CsvImportService:
         table_name: str,
         csv_path: Path,
         operator: str = "system",
+        mode: ImportMode = ImportMode.APPEND,
     ) -> ImportResult:
         """Import assets from a CSV file into a dynamic asset table.
 
@@ -236,6 +277,9 @@ class CsvImportService:
                     AssetService.add(**kwargs)
                     result.inserted += 1
                 except AssetManagerError as exc:
+                    if mode == ImportMode.OVERWRITE and isinstance(exc, DuplicateError):
+                        result.skipped += 1
+                        continue
                     result.failed += 1
                     raise RowImportError(row_num, str(exc)) from exc
                 except ValueError as exc:
