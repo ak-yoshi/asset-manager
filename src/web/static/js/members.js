@@ -46,7 +46,11 @@ function populateDropdowns() {
   // Supervisor select in edit modal
   const supSelect = document.getElementById("edit-supervisor");
   if (supSelect) {
+    const adminPositionNames = new Set(
+      positionsCache.filter((p) => p.is_admin).map((p) => p.name)
+    );
     const supOptions = membersData
+      .filter((m) => adminPositionNames.has(m.position_name))
       .map(
         (m) =>
           `<option value="${escapeHtml(m.auth_id)}">${escapeHtml(m.last_name)} ${escapeHtml(m.first_name)} (${escapeHtml(m.auth_id)})</option>`
