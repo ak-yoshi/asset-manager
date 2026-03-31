@@ -43,15 +43,16 @@ function populateDropdowns() {
     if (el) el.innerHTML = '<option value="">- Select Position -</option>' + posOpts;
   });
 
-  // Supervisor datalist
-  const datalist = document.getElementById("member-supervisor-list");
-  if (datalist) {
-    datalist.innerHTML = membersData
+  // Supervisor select in edit modal
+  const supSelect = document.getElementById("edit-supervisor");
+  if (supSelect) {
+    const supOptions = membersData
       .map(
         (m) =>
-          `<option value="${escapeHtml(m.auth_id)}">${escapeHtml(m.last_name)} ${escapeHtml(m.first_name)}</option>`
+          `<option value="${escapeHtml(m.auth_id)}">${escapeHtml(m.last_name)} ${escapeHtml(m.first_name)} (${escapeHtml(m.auth_id)})</option>`
       )
       .join("");
+    supSelect.innerHTML = '<option value="">(None — admin members only)</option>' + supOptions;
   }
 }
 
