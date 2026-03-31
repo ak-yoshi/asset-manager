@@ -8,7 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
-.github
 
 data/
 *.db
