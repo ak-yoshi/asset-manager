@@ -55,6 +55,12 @@ function populateDropdowns() {
   }
 }
 
+function getSupervisorName(authId) {
+  if (!authId) return '<span class="text-muted">-</span>';
+  const sup = membersData.find((x) => x.auth_id === authId);
+  return sup ? escapeHtml(sup.last_name + " " + sup.first_name) : escapeHtml(authId);
+}
+
 function renderMembers(data) {
   const tbody = document.getElementById("members-tbody");
   if (!tbody) return;
@@ -72,7 +78,7 @@ function renderMembers(data) {
       <td>${escapeHtml(m.email)}</td>
       <td>${escapeHtml(m.group_name)}</td>
       <td>${escapeHtml(m.position_name)}</td>
-      <td>${m.supervisor_auth_id ? escapeHtml(m.supervisor_auth_id) : '<span class="text-muted">-</span>'}</td>
+      <td>${getSupervisorName(m.supervisor_auth_id)}</td>
       <td class="btn-action-group">
         <button class="btn btn-sm btn-outline-secondary"
           onclick="openEditMember('${escapeHtml(m.auth_id)}')">Edit</button>
