@@ -1,11 +1,16 @@
 /**
- * members.js - Members tab logic
+ * members.js - Members tab logic (with per-column sort & filter)
  */
 "use strict";
 
 let membersData = [];
 let groupsCache = [];
 let positionsCache = [];
+
+// Sort state: { key: string, dir: 1 | -1 }
+let memberSort = { key: "auth_id", dir: 1 };
+// Filter state: { key: string }
+let memberFilters = {};
 
 async function loadAllData() {
   const [mResp, gResp, pResp] = await Promise.all([
@@ -17,10 +22,10 @@ async function loadAllData() {
     showFlash("Failed to load member data", "danger");
     return;
   }
-  membersData = (await mResp.json()).sort((a, b) => a.auth_id.localeCompare(b.auth_id));
+  membersData = await mResp.json();
   groupsCache = await gResp.json();
   positionsCache = await pResp.json();
-  renderMembers(membersData);
+  applyMemberSortFilter();
   populateDropdowns();
 }
 
@@ -66,6 +71,60 @@ function getSupervisorName(authId) {
   return sup ? escapeHtml(sup.last_name + " " + sup.first_name) : escapeHtml(authId);
 }
 
+// Return raw string value of a field for filtering/sorting
+function memberFieldValue(m, key) {
+  switch (key) {
+    case "auth_id":    return m.auth_id || "";
+    case "last_name":  return m.last_name || "";
+    case "first_name": return m.first_name || "";
+    case "email":      return m.email || "";
+    case "group_name": return m.group_name || "";
+    case "position_name": return m.position_name || "";
+    case "supervisor": {
+      const sup = membersData.find((x) => x.auth_id === m.supervisor_auth_id);
+      return sup ? sup.last_name + " " + sup.first_name : (m.supervisor_auth_id || "");
+    }
+    default: return "";
+  }
+}
+
+function applyMemberSortFilter() {
+  let data = membersData.slice();
+
+  // Apply filters
+  for (const [key, val] of Object.entries(memberFilters)) {
+    if (!val) continue;
+    const q = val.toLowerCase();
+    data = data.filter((m) => memberFieldValue(m, key).toLowerCase().includes(q));
+  }
+
+  // Apply sort
+  const { key, dir } = memberSort;
+  data.sort((a, b) => {
+    const av = memberFieldValue(a, key);
+    const bv = memberFieldValue(b, key);
+    return dir * av.localeCompare(bv, "ja");
+  });
+
+  renderMembers(data);
+  updateMemberSortIcons();
+}
+
+function updateMemberSortIcons() {
+  document.querySelectorAll("#members-table th[data-col]").forEach((th) => {
+    const btn = th.querySelector(".sort-btn");
+    if (!btn) return;
+    const col = th.dataset.col;
+    if (col === memberSort.key) {
+      btn.textContent = memberSort.dir === 1 ? "▲" : "▼";
+      btn.classList.add("active-sort");
+    } else {
+      btn.textContent = "⇅";
+      btn.classList.remove("active-sort");
+    }
+  });
+}
+
 function renderMembers(data) {
   const tbody = document.getElementById("members-tbody");
   if (!tbody) return;
@@ -81,8 +140,8 @@ function renderMembers(data) {
       <td>${escapeHtml(m.last_name)}</td>
       <td>${escapeHtml(m.first_name)}</td>
       <td>${escapeHtml(m.email)}</td>
-      <td>${escapeHtml(m.group_name)}</td>
-      <td>${escapeHtml(m.position_name)}</td>
+      <td>${escapeHtml(m.group_name || "")}</td>
+      <td>${escapeHtml(m.position_name || "")}</td>
       <td>${getSupervisorName(m.supervisor_auth_id)}</td>
       <td class="btn-action-group">
         <button class="btn btn-sm btn-outline-secondary"
@@ -104,8 +163,8 @@ function openEditMember(authId) {
   document.getElementById("edit-last-name").value = m.last_name;
   document.getElementById("edit-first-name").value = m.first_name;
   document.getElementById("edit-email").value = m.email;
-  document.getElementById("edit-group-select").value = m.group_name;
-  document.getElementById("edit-position-select").value = m.position_name;
+  document.getElementById("edit-group-select").value = m.group_name || "";
+  document.getElementById("edit-position-select").value = m.position_name || "";
   document.getElementById("edit-supervisor").value = m.supervisor_auth_id || "";
   new bootstrap.Modal(document.getElementById("editMemberModal")).show();
 }
@@ -113,17 +172,26 @@ function openEditMember(authId) {
 document.addEventListener("DOMContentLoaded", () => {
   loadAllData();
 
-  // Search filter
-  document.getElementById("member-search")?.addEventListener("input", (e) => {
-    const q = e.target.value.toLowerCase();
-    const filtered = membersData.filter(
-      (m) =>
-        m.auth_id.toLowerCase().includes(q) ||
-        m.last_name.toLowerCase().includes(q) ||
-        m.first_name.toLowerCase().includes(q) ||
-        m.email.toLowerCase().includes(q)
-    );
-    renderMembers(filtered);
+  // Column sort click
+  document.querySelectorAll("#members-table th[data-col]").forEach((th) => {
+    th.querySelector(".sort-btn")?.addEventListener("click", () => {
+      const col = th.dataset.col;
+      if (memberSort.key === col) {
+        memberSort.dir *= -1;
+      } else {
+        memberSort = { key: col, dir: 1 };
+      }
+      applyMemberSortFilter();
+    });
+  });
+
+  // Column filter input
+  document.querySelectorAll("#members-table th[data-col] .col-filter").forEach((input) => {
+    input.addEventListener("input", (e) => {
+      const col = e.target.closest("th").dataset.col;
+      memberFilters[col] = e.target.value;
+      applyMemberSortFilter();
+    });
   });
 
   // Add member
