@@ -77,7 +77,7 @@ class PositionService:
         pos = PositionService.get_by_id(session, position_id)
         active_refs = (
             session.query(Member)
-            .filter(Member.position_id == position_id, Member.deleted_at.is_(None))
+            .filter(Member.position_name == pos.name, Member.deleted_at.is_(None))
             .count()
         )
         if active_refs > 0:

@@ -163,7 +163,7 @@ class CsvImportService:
     ) -> ImportResult:
         """Import members from a CSV file.
 
-        Required columns: auth_id, last_name, first_name, email, group_id, position_id
+        Required columns: auth_id, last_name, first_name, email, group, position
         Optional columns: supervisor (maps to supervisor_auth_id), operator (per-row override)
         """
         result = ImportResult()
@@ -171,7 +171,7 @@ class CsvImportService:
             reader = csv.DictReader(f)
             CsvImportService._validate_headers(
                 reader,
-                ["auth_id", "last_name", "first_name", "email", "group_id", "position_id"],
+                ["auth_id", "last_name", "first_name", "email", "group", "position"],
             )
 
             has_supervisor_col = "supervisor" in (reader.fieldnames or [])
@@ -180,8 +180,8 @@ class CsvImportService:
             for row_num, row in enumerate(reader, start=2):
                 result.total += 1
                 try:
-                    group_id = CsvImportService._parse_int(row["group_id"], "group_id")
-                    position_id = CsvImportService._parse_int(row["position_id"], "position_id")
+                    group_name = row["group"].strip()
+                    position_name = row["position"].strip()
                     supervisor_auth_id = (
                         CsvImportService._coerce_optional(row.get("supervisor", ""))
                         if has_supervisor_col
@@ -198,8 +198,8 @@ class CsvImportService:
                         last_name=row["last_name"],
                         first_name=row["first_name"],
                         email=row["email"],
-                        group_id=group_id,
-                        position_id=position_id,
+                        group_name=group_name,
+                        position_name=position_name,
                         supervisor_auth_id=supervisor_auth_id,
                         operator=row_operator,
                     )
@@ -213,8 +213,8 @@ class CsvImportService:
                             last_name=row["last_name"],
                             first_name=row["first_name"],
                             email=row["email"],
-                            group_id=group_id,
-                            position_id=position_id,
+                            group_name=group_name,
+                            position_name=position_name,
                             supervisor_auth_id=supervisor_auth_id,
                         )
                         result.updated += 1

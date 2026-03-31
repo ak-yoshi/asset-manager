@@ -27,7 +27,7 @@ async function loadAllData() {
 function populateDropdowns() {
   // Group dropdowns
   const groupOptions = groupsCache
-    .map((g) => `<option value="${g.id}">${escapeHtml(g.name)}</option>`)
+    .map((g) => `<option value="${escapeHtml(g.name)}">${escapeHtml(g.name)}</option>`)
     .join("");
   ["member-group-select", "edit-group-select"].forEach((id) => {
     const el = document.getElementById(id);
@@ -36,7 +36,7 @@ function populateDropdowns() {
 
   // Position dropdowns
   const posOpts = positionsCache
-    .map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`)
+    .map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`)
     .join("");
   ["member-position-select", "edit-position-select"].forEach((id) => {
     const el = document.getElementById(id);
@@ -55,16 +55,6 @@ function populateDropdowns() {
   }
 }
 
-function getGroupName(id) {
-  const g = groupsCache.find((x) => x.id === id);
-  return g ? g.name : id;
-}
-
-function getPositionName(id) {
-  const p = positionsCache.find((x) => x.id === id);
-  return p ? p.name : id;
-}
-
 function renderMembers(data) {
   const tbody = document.getElementById("members-tbody");
   if (!tbody) return;
@@ -80,8 +70,8 @@ function renderMembers(data) {
       <td>${escapeHtml(m.last_name)}</td>
       <td>${escapeHtml(m.first_name)}</td>
       <td>${escapeHtml(m.email)}</td>
-      <td>${escapeHtml(getGroupName(m.group_id))}</td>
-      <td>${escapeHtml(getPositionName(m.position_id))}</td>
+      <td>${escapeHtml(m.group_name)}</td>
+      <td>${escapeHtml(m.position_name)}</td>
       <td>${m.supervisor_auth_id ? escapeHtml(m.supervisor_auth_id) : '<span class="text-muted">-</span>'}</td>
       <td class="btn-action-group">
         <button class="btn btn-sm btn-outline-secondary"
@@ -103,8 +93,8 @@ function openEditMember(authId) {
   document.getElementById("edit-last-name").value = m.last_name;
   document.getElementById("edit-first-name").value = m.first_name;
   document.getElementById("edit-email").value = m.email;
-  document.getElementById("edit-group-select").value = m.group_id;
-  document.getElementById("edit-position-select").value = m.position_id;
+  document.getElementById("edit-group-select").value = m.group_name;
+  document.getElementById("edit-position-select").value = m.position_name;
   document.getElementById("edit-supervisor").value = m.supervisor_auth_id || "";
   new bootstrap.Modal(document.getElementById("editMemberModal")).show();
 }
@@ -129,8 +119,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("save-member-btn")?.addEventListener("click", async () => {
     const form = document.getElementById("add-member-form");
     const data = Object.fromEntries(new FormData(form).entries());
-    if (data.group_id) data.group_id = parseInt(data.group_id, 10);
-    if (data.position_id) data.position_id = parseInt(data.position_id, 10);
     if (!data.supervisor_auth_id) data.supervisor_auth_id = null;
     const resp = await apiFetch("/api/members", { method: "POST", body: data });
     if (resp.ok) {
@@ -152,8 +140,8 @@ document.addEventListener("DOMContentLoaded", () => {
       last_name: document.getElementById("edit-last-name").value,
       first_name: document.getElementById("edit-first-name").value,
       email: document.getElementById("edit-email").value,
-      group_id: parseInt(document.getElementById("edit-group-select").value, 10),
-      position_id: parseInt(document.getElementById("edit-position-select").value, 10),
+      group_name: document.getElementById("edit-group-select").value,
+      position_name: document.getElementById("edit-position-select").value,
       supervisor_auth_id: supervisorVal || null,
     };
     const resp = await apiFetch(`/api/members/${authId}`, { method: "PUT", body });

@@ -107,8 +107,8 @@ class MemberService:
         last_name: str,
         first_name: str,
         email: str,
-        group_id: int,
-        position_id: int,
+        group_name: str,
+        position_name: str,
         supervisor_auth_id: str | None = None,
         operator: str = "system",
     ) -> Member:
@@ -117,6 +117,8 @@ class MemberService:
         last_name = last_name.strip()
         first_name = first_name.strip()
         email = email.strip().lower()
+        group_name = group_name.strip()
+        position_name = position_name.strip()
 
         if not auth_id:
             raise ValidationError("auth_id must not be empty.")
@@ -124,6 +126,10 @@ class MemberService:
             raise ValidationError("last_name and first_name must not be empty.")
         if not email or "@" not in email:
             raise ValidationError(f"'{email}' is not a valid email address.")
+        if not group_name:
+            raise ValidationError("group_name must not be empty.")
+        if not position_name:
+            raise ValidationError("position_name must not be empty.")
 
         # Duplicate checks
         if session.query(Member).filter(Member.auth_id == auth_id).first():
@@ -135,8 +141,8 @@ class MemberService:
         from src.services.group_service import GroupService
         from src.services.position_service import PositionService
 
-        GroupService.get_by_id(session, group_id)
-        position = PositionService.get_by_id(session, position_id)
+        GroupService.get_by_name(session, group_name)
+        position = PositionService.get_by_name(session, position_name)
 
         # Supervisor constraint
         MemberService._validate_supervisor(session, position, supervisor_auth_id)
@@ -146,8 +152,8 @@ class MemberService:
             last_name=last_name,
             first_name=first_name,
             email=email,
-            group_id=group_id,
-            position_id=position_id,
+            group_name=group_name,
+            position_name=position_name,
             supervisor_auth_id=supervisor_auth_id,
         )
         session.add(member)
@@ -195,8 +201,8 @@ class MemberService:
         last_name: str | None = None,
         first_name: str | None = None,
         email: str | None = None,
-        group_id: int | None = None,
-        position_id: int | None = None,
+        group_name: str | None = None,
+        position_name: str | None = None,
         supervisor_auth_id: object = _UNSET,
     ) -> Member:
         """
@@ -252,16 +258,26 @@ class MemberService:
                 MemberService._check_no_duplicate_email(session, email, exclude_auth_id=auth_id)
                 changes["email"] = (member.email, email)
 
-        if group_id is not None and group_id != member.group_id:
-            GroupService.get_by_id(session, group_id)
-            changes["group_id"] = (str(member.group_id), str(group_id))
+        if group_name is not None:
+            group_name = group_name.strip()
+            if not group_name:
+                raise ValidationError("group_name must not be empty.")
+            if group_name != member.group_name:
+                GroupService.get_by_name(session, group_name)
+                changes["group_name"] = (member.group_name, group_name)
 
         new_position: Position | None = None
-        if position_id is not None and position_id != member.position_id:
-            new_position = PositionService.get_by_id(session, position_id)
-            changes["position_id"] = (str(member.position_id), str(position_id))
+        if position_name is not None:
+            position_name = position_name.strip()
+            if not position_name:
+                raise ValidationError("position_name must not be empty.")
+            if position_name != member.position_name:
+                new_position = PositionService.get_by_name(session, position_name)
+                changes["position_name"] = (member.position_name, position_name)
+            else:
+                new_position = PositionService.get_by_name(session, member.position_name)
         else:
-            new_position = member.position  # current position
+            new_position = PositionService.get_by_name(session, member.position_name)
 
         # Handle supervisor_auth_id
         new_supervisor_auth_id = _UNSET
@@ -288,7 +304,7 @@ class MemberService:
                         )
                 changes["supervisor_auth_id"] = (member.supervisor_auth_id, supervisor_auth_id)
                 new_supervisor_auth_id = supervisor_auth_id
-        elif "position_id" in changes and new_position.is_admin and member.supervisor_auth_id is not None:
+        elif "position_name" in changes and new_position.is_admin and member.supervisor_auth_id is not None:
             # Position changed to admin -> automatically clear supervisor
             changes["supervisor_auth_id"] = (member.supervisor_auth_id, None)
             new_supervisor_auth_id = None
@@ -312,7 +328,7 @@ class MemberService:
 
         # Apply changes
         for field, (old_val, new_val) in changes.items():
-            setattr(member, field, new_val if field not in ("group_id", "position_id") else int(new_val))
+            setattr(member, field, new_val)
             HistoryService.record_change(session, auth_id, field, old_val, new_val, operator)
 
         if new_supervisor_auth_id is not _UNSET:
