@@ -6,8 +6,8 @@ class MemberCreate(BaseModel):
     last_name: str
     first_name: str
     email: EmailStr
-    group_name: str
-    position_name: str
+    group_name: str | None = None
+    position_name: str | None = None
     supervisor_auth_id: str | None = None
 
 
@@ -25,8 +25,8 @@ class MemberResponse(BaseModel):
     last_name: str
     first_name: str
     email: str
-    group_name: str
-    position_name: str
+    group_name: str | None
+    position_name: str | None
     supervisor_auth_id: str | None
 
     model_config = {"from_attributes": True}

@@ -15,8 +15,8 @@ def _display_member(member) -> None:
     click.echo(f"  auth_id         : {member.auth_id}")
     click.echo(f"  name            : {member.last_name} {member.first_name}")
     click.echo(f"  email           : {member.email}")
-    click.echo(f"  group           : {member.group_name}")
-    click.echo(f"  position        : {member.position_name}")
+    click.echo(f"  group           : {member.group_name or '(none)'}")
+    click.echo(f"  position        : {member.position_name or '(none)'}")
     click.echo(f"  supervisor      : {member.supervisor_auth_id or '(none)'}")
     click.echo(f"  created_at      : {member.created_at}")
     click.echo(f"  updated_at      : {member.updated_at}")
@@ -32,8 +32,8 @@ def member_cli() -> None:
 @click.option("--last-name", required=True, help="Family name.")
 @click.option("--first-name", required=True, help="Given name.")
 @click.option("--email", required=True, help="Email address.")
-@click.option("--group", required=True, help="Group name.")
-@click.option("--position", required=True, help="Position name.")
+@click.option("--group", default=None, help="Group name (optional).")
+@click.option("--position", default=None, help="Position name (optional).")
 @click.option("--supervisor", "supervisor_auth_id", default=None, help="Supervisor auth ID.")
 @click.option("--operator", default="system", help="Operator auth ID (for audit log).")
 @click.pass_context
@@ -83,7 +83,7 @@ def list_members(ctx: click.Context) -> None:
     for m in members:
         click.echo(
             f"{m.auth_id:<20} {m.last_name + ' ' + m.first_name:<25} "
-            f"{m.email:<35} {m.group_name:<20} {m.position_name:<20} {m.supervisor_auth_id or '(none)'}"
+            f"{m.email:<35} {(m.group_name or ''):<20} {(m.position_name or ''):<20} {m.supervisor_auth_id or '(none)'}"
         )
 
 

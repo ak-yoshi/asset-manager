@@ -84,11 +84,18 @@ class CsvImportService:
         return stripped if stripped else None
 
     @staticmethod
-    def _resolve_supervisor(session: Session, group_name: str, position_name: str) -> str | None:
+    def _resolve_supervisor(
+        session: Session, group_name: str | None, position_name: str | None
+    ) -> str | None:
         """Return admin member's auth_id in the group when position is non-admin, else None."""
+        if not group_name or not position_name:
+            return None
         from src.models.member import Member
         from src.models.position import Position as PositionModel
-        position_obj = PositionService.get_by_name(session, position_name)
+        try:
+            position_obj = PositionService.get_by_name(session, position_name)
+        except Exception:
+            return None
         if position_obj.is_admin:
             return None
         admin_member = (
@@ -183,7 +190,7 @@ class CsvImportService:
     ) -> ImportResult:
         """Import members from a CSV file.
 
-        Required columns: auth_id, last_name, first_name, email, group, position
+        Required columns: auth_id, last_name, first_name, email
         Optional columns: supervisor (maps to supervisor_auth_id), operator (per-row override)
         """
         result = ImportResult()
@@ -191,7 +198,7 @@ class CsvImportService:
             reader = csv.DictReader(f)
             CsvImportService._validate_headers(
                 reader,
-                ["auth_id", "last_name", "first_name", "email", "group", "position"],
+                ["auth_id", "last_name", "first_name", "email"],
             )
 
             has_supervisor_col = "supervisor" in (reader.fieldnames or [])
@@ -200,8 +207,8 @@ class CsvImportService:
             for row_num, row in enumerate(reader, start=2):
                 result.total += 1
                 try:
-                    group_name = row["group"].strip()
-                    position_name = row["position"].strip()
+                    group_name = CsvImportService._coerce_optional(row.get("group", ""))
+                    position_name = CsvImportService._coerce_optional(row.get("position", ""))
                     supervisor_auth_id = (
                         CsvImportService._coerce_optional(row.get("supervisor", ""))
                         if has_supervisor_col
