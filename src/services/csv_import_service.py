@@ -83,6 +83,26 @@ class CsvImportService:
         stripped = value.strip()
         return stripped if stripped else None
 
+    @staticmethod
+    def _resolve_supervisor(session: Session, group_name: str, position_name: str) -> str | None:
+        """Return admin member's auth_id in the group when position is non-admin, else None."""
+        from src.models.member import Member
+        from src.models.position import Position as PositionModel
+        position_obj = PositionService.get_by_name(session, position_name)
+        if position_obj.is_admin:
+            return None
+        admin_member = (
+            session.query(Member)
+            .join(PositionModel, Member.position_name == PositionModel.name)
+            .filter(
+                Member.group_name == group_name,
+                PositionModel.is_admin.is_(True),
+                Member.deleted_at.is_(None),
+            )
+            .first()
+        )
+        return admin_member.auth_id if admin_member else None
+
     # ------------------------------------------------------------------
     # Public import methods
     # ------------------------------------------------------------------
@@ -187,6 +207,10 @@ class CsvImportService:
                         if has_supervisor_col
                         else None
                     )
+                    if supervisor_auth_id is None:
+                        supervisor_auth_id = CsvImportService._resolve_supervisor(
+                            session, group_name, position_name
+                        )
                     row_operator = (
                         CsvImportService._coerce_optional(row.get("operator", "")) or operator
                         if has_operator_col
