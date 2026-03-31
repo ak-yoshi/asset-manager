@@ -11,7 +11,7 @@ async function loadPositions() {
     showFlash("Failed to load positions", "danger");
     return;
   }
-  positionsData = await resp.json();
+  positionsData = (await resp.json()).sort((a, b) => a.id - b.id);
   renderPositions();
 }
 
@@ -19,14 +19,13 @@ function renderPositions() {
   const tbody = document.getElementById("positions-tbody");
   if (!tbody) return;
   if (positionsData.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted">No positions found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted">No positions found.</td></tr>';
     return;
   }
   tbody.innerHTML = positionsData
     .map(
       (p) => `
     <tr data-id="${p.id}">
-      <td>${p.id}</td>
       <td>${escapeHtml(p.name)}</td>
       <td>${p.is_admin ? '<span class="badge bg-warning text-dark">Admin</span>' : ""}</td>
       <td class="btn-action-group">

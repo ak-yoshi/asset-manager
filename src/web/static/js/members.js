@@ -17,7 +17,7 @@ async function loadAllData() {
     showFlash("Failed to load member data", "danger");
     return;
   }
-  membersData = await mResp.json();
+  membersData = (await mResp.json()).sort((a, b) => a.auth_id.localeCompare(b.auth_id));
   groupsCache = await gResp.json();
   positionsCache = await pResp.json();
   renderMembers(membersData);

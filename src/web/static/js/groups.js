@@ -11,7 +11,7 @@ async function loadGroups() {
     showFlash("Failed to load groups", "danger");
     return;
   }
-  groupsData = await resp.json();
+  groupsData = (await resp.json()).sort((a, b) => a.id - b.id);
   renderGroups();
 }
 
@@ -19,14 +19,13 @@ function renderGroups() {
   const tbody = document.getElementById("groups-tbody");
   if (!tbody) return;
   if (groupsData.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted">No groups found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="2" class="text-center text-muted">No groups found.</td></tr>';
     return;
   }
   tbody.innerHTML = groupsData
     .map(
       (g) => `
     <tr data-id="${g.id}">
-      <td>${g.id}</td>
       <td>${escapeHtml(g.name)}</td>
       <td class="btn-action-group">
         <button class="btn btn-sm btn-outline-secondary" onclick="openEditGroup(${g.id})">Edit</button>
